@@ -1,26 +1,40 @@
 """
-radar_probe.py  ——  猎人系统·住宅代理版
-════════════════════════════════════════════
-架构要求：
-  - 全程通过住宅代理接入币安原生端点（fapi.binance.com）
-  - 严禁降级使用任何第三方 API（CoinGecko 等）
-  - 代理失效 → 立即报错退出，不做任何 fallback
+Sovereign Hunter V4.1: Macro Pulse
+════════════════════════════════════════════════════════════
+四猎场宏观共振量化系统
 
-运行前提：
-  Replit Secrets 中必须设置：
-    PROXY_URL         http://user:pass@ip:port
-    TELEGRAM_BOT_TOKEN
-    TELEGRAM_CHAT_ID
+  类1 (压舱石)  : BTC / ETH / SOL
+  类2 (美股科技): MUU / SNDK / QQQ  (币安已上线合约/现货)
+  类3 (贵金属)  : XAUT / PAXG        (黄金)
+  类4 (热点猎场): 合约 24h 涨幅榜 Top10，流动性过滤 Vol > $50M
+
+宏观共振触发条件（90% 胜率门槛）:
+  ① 类3 黄金上涨 > 0.3%  且
+  ② 类1 BTC  上涨 > 0.3%  且
+  ③ 类2 美股最大跌幅 > -3%（未暴跌）  且
+  ④ 类4 热点中存在 AltRank<10 && Sentiment>0 的社交 Alpha 币
+
+评分规则:
+  Gemini 深度审计输出 0-100 分
+  ≥ 95 分 → 自动交易信号（5x 杠杆 / 10% 仓位）
+  85-94 分 → Telegram"高价值潜伏机会"提醒
+  < 85 分  → 记录日志，不发出信号
+
+定时播报: 每天 16:00 巴厘岛时间（WITA = UTC+8）
+════════════════════════════════════════════════════════════
 """
 
 import os
 import sys
 import time
+import argparse
 import requests
 import ccxt
 from datetime import datetime, timezone, timedelta
 
-# ── 必要密钥（缺失则立即中止）────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+# 密钥加载
+# ══════════════════════════════════════════════════════════════
 def _require(key: str) -> str:
     val = os.environ.get(key, "").strip()
     if not val:
@@ -29,24 +43,23 @@ def _require(key: str) -> str:
         sys.exit(1)
     return val
 
-_RAW_PROXY = _require("PROXY_URL")
-TG_TOKEN   = _require("TELEGRAM_BOT_TOKEN")
-TG_CHAT_ID = _require("TELEGRAM_CHAT_ID")
+_RAW_PROXY  = _require("PROXY_URL")
+TG_TOKEN    = _require("TELEGRAM_BOT_TOKEN")
+TG_CHAT_ID  = _require("TELEGRAM_CHAT_ID")
 
-# 可选密钥（缺失时跳过对应功能，不中断）
-LUNAR_KEY  = os.environ.get("LUNAR_KEY", "").strip()
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+LUNAR_KEY   = os.environ.get("LUNAR_KEY",       "").strip()
+GEMINI_KEY  = os.environ.get("GEMINI_API_KEY",  "").strip()
+BN_KEY      = os.environ.get("BINANCE_KEY",     "").strip()
+BN_SECRET   = os.environ.get("BINANCE_SECRET",  "").strip()
+AUTO_TRADE  = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 
+# ══════════════════════════════════════════════════════════════
+# 代理规范化
+# ══════════════════════════════════════════════════════════════
 def _normalize_proxy(raw: str) -> str:
-    """
-    接受两种格式，统一输出 http://user:pass@host:port：
-      格式 A（正确）：http://user:pass@host:port
-      格式 B（存入变形）：host:port:user:pass  或  host:port:user:pass
-    """
     raw = raw.strip()
     if raw.startswith("http://") or raw.startswith("https://"):
         return raw
-    # 格式 B：host:port:user:pass
     parts = raw.split(":")
     if len(parts) == 4:
         host, port, user, passwd = parts
@@ -54,53 +67,71 @@ def _normalize_proxy(raw: str) -> str:
         print(f"  [INFO] PROXY_URL 格式已自动修正 → {host}:{port}")
         return normalized
     print(f"[FATAL] PROXY_URL 格式无法识别：{raw[:40]}")
-    print("  正确格式：http://user:pass@ip:port")
     sys.exit(1)
 
-PROXY_URL = _normalize_proxy(_RAW_PROXY)
-
+PROXY_URL  = _normalize_proxy(_RAW_PROXY)
+PROXIES    = {"http": PROXY_URL, "https": PROXY_URL}
 TG_API_URL = f"https://api.telegram.org/bot{TG_TOKEN}"
 
-# 监控标的（现货+合约双向覆盖）
-WATCH_SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+# ══════════════════════════════════════════════════════════════
+# 四猎场配置常量
+# ══════════════════════════════════════════════════════════════
+CLASS1_SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+
+# 类2：美股科技（尝试合约；不存在则降级到现货 spot）
+CLASS2_CANDIDATES = {
+    "MUU" : ["MUU/USDT:USDT",  "MUU/USDT"],
+    "SNDK": ["SNDK/USDT:USDT", "SNDK/USDT"],
+    "QQQ" : ["QQQ/USDT:USDT",  "QQQ/USDT"],
+}
+
+# 类3：贵金属（按优先级依次尝试）
+CLASS3_CANDIDATES = ["XAUT/USDT:USDT", "PAXG/USDT:USDT",
+                     "XAUT/USDT",       "PAXG/USDT"]
+
+CLASS4_VOL_MIN  = 50_000_000   # $50M 24h 流动性过滤
+
+# 宏观共振阈值
+GOLD_UP_THRES   =  0.3   # 黄金需涨 > 0.3%
+BTC_UP_THRES    =  0.3   # BTC 需同步涨 > 0.3%
+STOCK_CRASH_THR = -3.0   # 美股跌超 3% 视为暴跌
+
+# 交易参数
+INITIAL_CAPITAL = 5_000  # USDT
+TRADE_PCT       = 0.10
+LEVERAGE        = 5
+SCORE_AUTO      = 95     # ≥95 → 自动下单
+SCORE_ALERT     = 85     # 85-94 → 高价值提醒
+
+# 时区
+WITA = timedelta(hours=8)   # 巴厘岛 UTC+8
+DAILY_HOUR = 16             # 每天 16:00 WITA 发日报
 
 
 # ══════════════════════════════════════════════════════════════
-# 步骤 A：验证代理 IP（httpbin.org/ip）
+# 步骤 A：代理验证
 # ══════════════════════════════════════════════════════════════
 def verify_proxy(max_tries: int = 5) -> str:
-    """
-    验证代理出口 IP，并确认该 IP 可访问 Binance Futures。
-    iProyal 是轮换代理，Binance 限制地区（如南非）自动换 IP 重试。
-    """
-    proxies = {"http": PROXY_URL, "https": PROXY_URL}
-
     for attempt in range(1, max_tries + 1):
         print(f"  → [第{attempt}次] 获取代理出口 IP...")
         try:
-            r = requests.get("http://httpbin.org/ip", proxies=proxies, timeout=15)
-            r.raise_for_status()
+            r  = requests.get("http://httpbin.org/ip", proxies=PROXIES, timeout=15)
             ip = r.json().get("origin", "未知")
             print(f"  出口 IP：{ip}")
         except Exception as e:
             print(f"\n[FATAL] 代理无法连接：{e}")
-            print("  → 请检查 PROXY_URL 格式：http://user:pass@ip:port")
             sys.exit(1)
 
-        # 检测该 IP 能否访问 Binance Futures 公开端点
-        print("  → 检测 Binance fapi.binance.com 可达性...")
         try:
             chk = requests.get(
                 "https://fapi.binance.com/fapi/v1/ping",
-                proxies=proxies,
-                timeout=12,
-            )
+                proxies=PROXIES, timeout=12)
             if chk.status_code == 200:
                 print(f"  [✓] Binance 链路畅通（IP：{ip}）")
                 return ip
             elif chk.status_code == 451:
-                print(f"  [✗] 该出口 IP（{ip}）被 Binance 地区限制（451），"
-                      f"{'重试换 IP...' if attempt < max_tries else '重试次数耗尽'}")
+                print(f"  [✗] IP {ip} 被 Binance 地区限制（451），"
+                      f"{'重试...' if attempt < max_tries else '次数耗尽'}")
                 time.sleep(2)
                 continue
             else:
@@ -108,80 +139,125 @@ def verify_proxy(max_tries: int = 5) -> str:
                 return ip
         except Exception as e:
             print(f"  [WARN] Binance 连通检测异常: {e}")
-            return ip   # 检测本身失败，乐观继续
+            return ip
 
-    print(f"\n[FATAL] 代理连续 {max_tries} 次均为受限 IP，"
-          "请换用美国/欧洲出口代理后重试。")
+    print(f"\n[FATAL] 代理连续 {max_tries} 次均为受限 IP。")
     sys.exit(1)
 
 
 # ══════════════════════════════════════════════════════════════
-# 初始化 ccxt 币安合约实例
+# 步骤 B：初始化交易所
 # ══════════════════════════════════════════════════════════════
-def make_exchange() -> ccxt.binance:
-    """
-    创建走住宅代理的 ccxt Binance 合约实例。
-    只加载 swap（永续合约）市场，避免触发被封的 SAPI 端点。
-    """
-    proxies = {"http": PROXY_URL, "https": PROXY_URL}
-    exchange = ccxt.binance({
-        # 不传 apiKey/secret → 全程用公开端点，不触发 SAPI 认证
-        "proxies"  : proxies,
-        "options"  : {
-            "defaultType"            : "future",   # 永续合约
-            "adjustForTimeDifference": True,
-        },
-        "timeout"  : 20000,
+def make_exchange(private: bool = False) -> ccxt.binance:
+    cfg = {
+        "proxies"        : PROXIES,
+        "options"        : {"defaultType": "future",
+                            "adjustForTimeDifference": True},
+        "timeout"        : 20_000,
         "enableRateLimit": True,
-    })
-    return exchange
+    }
+    if private and BN_KEY and BN_SECRET:
+        cfg["apiKey"] = BN_KEY
+        cfg["secret"] = BN_SECRET
+    return ccxt.binance(cfg)
+
+
+def _fetch_ticker_safe(exchange: ccxt.binance, symbol: str) -> dict | None:
+    """尝试获取 ticker，失败返回 None（不抛出）。"""
+    try:
+        t = exchange.fetch_ticker(symbol)
+        return t
+    except Exception:
+        return None
+
+
+def _fetch_oi_safe(exchange: ccxt.binance, symbol: str) -> float:
+    try:
+        oi = exchange.fetch_open_interest(symbol)
+        return float(oi.get("openInterestAmount") or oi.get("openInterest") or 0)
+    except Exception:
+        return 0.0
 
 
 # ══════════════════════════════════════════════════════════════
-# 步骤 B：实时价格 + 持仓量（BTC / ETH / SOL）
+# 类1：BTC / ETH / SOL（压舱石）
 # ══════════════════════════════════════════════════════════════
-def get_key_tickers(exchange: ccxt.binance) -> list[dict]:
-    """
-    获取 BTC/ETH/SOL 永续合约：
-      - 最新价格
-      - 24h 涨跌幅
-      - 24h 成交量（USDT 计价）
-      - 持仓量（Open Interest）
-    """
+def get_class1(exchange: ccxt.binance) -> list[dict]:
     results = []
-    for sym in WATCH_SYMBOLS:
-        try:
-            ticker = exchange.fetch_ticker(sym)
-            # 持仓量单独接口
-            oi_data = exchange.fetch_open_interest(sym)
-            oi_val  = oi_data.get("openInterestAmount") or oi_data.get("openInterest") or 0
-
-            results.append({
-                "symbol"    : sym.split("/")[0],
-                "price"     : ticker.get("last") or 0,
-                "pct"       : ticker.get("percentage") or 0,
-                "volume_usd": (ticker.get("quoteVolume") or 0),
-                "oi"        : float(oi_val),
-            })
-            print(f"  {sym.split('/')[0]}: ${ticker.get('last'):,.2f}  "
-                  f"({ticker.get('percentage', 0):+.2f}%)")
-        except Exception as e:
-            print(f"  [WARN] {sym} 获取失败: {e}")
-            results.append({
-                "symbol": sym.split("/")[0],
-                "price": 0, "pct": 0, "volume_usd": 0, "oi": 0,
-            })
+    for sym in CLASS1_SYMBOLS:
+        base = sym.split("/")[0]
+        t    = _fetch_ticker_safe(exchange, sym)
+        oi   = _fetch_oi_safe(exchange, sym) if t else 0.0
+        if t:
+            price = float(t.get("last") or 0)
+            pct   = float(t.get("percentage") or 0)
+            vol   = float(t.get("quoteVolume") or 0)
+            print(f"  类1 {base}: ${price:,.2f}  ({pct:+.2f}%)")
+        else:
+            price = pct = vol = 0.0
+            print(f"  类1 {base}: 数据获取失败")
+        results.append({"symbol": base, "price": price,
+                        "pct": pct, "volume_usd": vol, "oi": oi})
     return results
 
 
 # ══════════════════════════════════════════════════════════════
-# 步骤 C：全市场合约 24h 涨跌幅榜 Top 10
+# 类2：美股科技代币（MUU / SNDK / QQQ）
 # ══════════════════════════════════════════════════════════════
-def get_futures_rankings(exchange: ccxt.binance) -> tuple[list[dict], list[dict]]:
-    """
-    拉取所有 USDT 永续合约 24h 涨跌幅，
-    返回 (gainers_top10, losers_top10)。
-    """
+def get_class2(exchange: ccxt.binance, markets: dict) -> list[dict]:
+    results = []
+    for base, candidates in CLASS2_CANDIDATES.items():
+        found = None
+        for sym in candidates:
+            if sym in markets:
+                found = sym
+                break
+        if not found:
+            print(f"  类2 {base}: 未在币安上市（跳过）")
+            results.append({"symbol": base, "price": 0,
+                            "pct": 0, "volume_usd": 0, "available": False})
+            continue
+
+        t = _fetch_ticker_safe(exchange, found)
+        if t:
+            price = float(t.get("last") or 0)
+            pct   = float(t.get("percentage") or 0)
+            vol   = float(t.get("quoteVolume") or 0)
+            print(f"  类2 {base} ({found}): ${price:,.4f}  ({pct:+.2f}%)")
+        else:
+            price = pct = vol = 0.0
+            print(f"  类2 {base}: 行情获取失败")
+        results.append({"symbol": base, "price": price,
+                        "pct": pct, "volume_usd": vol, "available": True})
+    return results
+
+
+# ══════════════════════════════════════════════════════════════
+# 类3：贵金属（XAUT / PAXG）
+# ══════════════════════════════════════════════════════════════
+def get_class3(exchange: ccxt.binance, markets: dict) -> dict:
+    for sym in CLASS3_CANDIDATES:
+        if sym not in markets:
+            continue
+        t = _fetch_ticker_safe(exchange, sym)
+        if t:
+            base  = sym.split("/")[0]
+            price = float(t.get("last") or 0)
+            pct   = float(t.get("percentage") or 0)
+            vol   = float(t.get("quoteVolume") or 0)
+            print(f"  类3 {base} ({sym}): ${price:,.2f}  ({pct:+.2f}%)")
+            return {"symbol": base, "price": price,
+                    "pct": pct, "volume_usd": vol, "available": True}
+
+    print("  类3 黄金：XAUT/PAXG 均不在市场列表中")
+    return {"symbol": "XAUT", "price": 0, "pct": 0,
+            "volume_usd": 0, "available": False}
+
+
+# ══════════════════════════════════════════════════════════════
+# 类4：热点猎场（流动性过滤后的涨幅榜 Top10）
+# ══════════════════════════════════════════════════════════════
+def get_class4(exchange: ccxt.binance) -> tuple[list[dict], list[dict]]:
     print("  → 拉取全市场合约 tickers...")
     try:
         tickers = exchange.fetch_tickers()
@@ -191,91 +267,120 @@ def get_futures_rankings(exchange: ccxt.binance) -> tuple[list[dict], list[dict]
 
     movers = []
     for sym, t in tickers.items():
-        # 只保留 USDT 永续合约
         if not sym.endswith("/USDT:USDT"):
             continue
         pct = t.get("percentage")
+        vol = float(t.get("quoteVolume") or 0)
         if pct is None:
             continue
+        if vol < CLASS4_VOL_MIN:
+            continue   # 流动性不足，过滤掉
         movers.append({
-            "symbol": sym.split("/")[0],
-            "pct"   : float(pct),
-            "price" : float(t.get("last") or 0),
+            "symbol"    : sym.split("/")[0],
+            "pct"       : float(pct),
+            "price"     : float(t.get("last") or 0),
+            "volume_usd": vol,
         })
 
     gainers = sorted(movers, key=lambda x: x["pct"], reverse=True)[:10]
     losers  = sorted(movers, key=lambda x: x["pct"])[:10]
-    print(f"  共解析 {len(movers)} 个 USDT 永续合约")
+    print(f"  共解析 {len(movers)} 个流动性合格合约（Vol>$50M）")
     return gainers, losers
 
 
 # ══════════════════════════════════════════════════════════════
-# 步骤 D：Social Alpha 抓取（LunarCrush）
+# 宏观共振判断
 # ══════════════════════════════════════════════════════════════
-# LunarCrush 用 coin slug（小写全称）作为路径参数；
-# 大多数 alt 直接用小写 symbol 即可，特例在下表覆盖。
+def check_macro_resonance(
+    class1: list[dict],
+    class2: list[dict],
+    class3: dict,
+) -> tuple[bool, dict]:
+    """
+    返回 (is_resonance, macro_state_dict)
+    macro_state 用于 Gemini 审计提示词 + Telegram 报告。
+    """
+    btc_pct  = next((x["pct"] for x in class1 if x["symbol"] == "BTC"), 0.0)
+    eth_pct  = next((x["pct"] for x in class1 if x["symbol"] == "ETH"), 0.0)
+    gold_pct = class3.get("pct", 0.0)
+
+    # 美股：取所有可用类2标的的最小涨跌幅（最弱一端）
+    avail_c2 = [x for x in class2 if x.get("available") and x["pct"] != 0]
+    stock_min = min((x["pct"] for x in avail_c2), default=0.0)
+    stock_avg = (sum(x["pct"] for x in avail_c2) / len(avail_c2)) if avail_c2 else 0.0
+
+    gold_up     = gold_pct  > GOLD_UP_THRES
+    btc_up      = btc_pct   > BTC_UP_THRES
+    stock_ok    = stock_min > STOCK_CRASH_THR   # 没有暴跌
+
+    is_resonance = gold_up and btc_up and stock_ok
+
+    macro_state = {
+        "btc_pct"      : btc_pct,
+        "eth_pct"      : eth_pct,
+        "gold_pct"     : gold_pct,
+        "stock_min_pct": stock_min,
+        "stock_avg_pct": stock_avg,
+        "gold_up"      : gold_up,
+        "btc_up"       : btc_up,
+        "stock_ok"     : stock_ok,
+        "is_resonance" : is_resonance,
+    }
+
+    status = "✅ 共振激活" if is_resonance else "😴 条件未满足"
+    print(f"  宏观共振：{status}")
+    print(f"    金={gold_pct:+.2f}% {'✓' if gold_up else '✗'}  "
+          f"BTC={btc_pct:+.2f}% {'✓' if btc_up else '✗'}  "
+          f"股市={stock_min:+.2f}% {'✓' if stock_ok else '✗'}")
+
+    return is_resonance, macro_state
+
+
+# ══════════════════════════════════════════════════════════════
+# LunarCrush 社交 Alpha（类4热点榜 Top3 扫描）
+# ══════════════════════════════════════════════════════════════
 _LUNAR_SLUG: dict[str, str] = {
-    "BTC"   : "bitcoin",
-    "ETH"   : "ethereum",
-    "SOL"   : "solana",
-    "BNB"   : "binancecoin",
-    "XRP"   : "ripple",
-    "DOGE"  : "dogecoin",
-    "ADA"   : "cardano",
-    "AVAX"  : "avalanche-2",
-    "DOT"   : "polkadot",
-    "LINK"  : "chainlink",
-    "MATIC" : "matic-network",
-    "UNI"   : "uniswap",
-    "ATOM"  : "cosmos",
-    "LTC"   : "litecoin",
-    "TAO"   : "bittensor",
-    "NEAR"  : "near-protocol",
-    "SUI"   : "sui",
-    "APT"   : "aptos",
-    "OP"    : "optimism",
-    "ARB"   : "arbitrum",
+    "BTC"   : "bitcoin",       "ETH"   : "ethereum",
+    "SOL"   : "solana",        "BNB"   : "binancecoin",
+    "XRP"   : "ripple",        "DOGE"  : "dogecoin",
+    "ADA"   : "cardano",       "AVAX"  : "avalanche-2",
+    "DOT"   : "polkadot",      "LINK"  : "chainlink",
+    "MATIC" : "matic-network", "UNI"   : "uniswap",
+    "ATOM"  : "cosmos",        "LTC"   : "litecoin",
+    "TAO"   : "bittensor",     "NEAR"  : "near-protocol",
+    "SUI"   : "sui",           "APT"   : "aptos",
+    "OP"    : "optimism",      "ARB"   : "arbitrum",
     "INJ"   : "injective-protocol",
     "SEI"   : "sei-network",
 }
 
 def get_social_alpha(gainers_top3: list[dict]) -> list[dict]:
-    """
-    对涨幅榜前三币种，查询 LunarCrush 获取：
-      AltRank / Social Dominance / Sentiment / Galaxy Score
-    满足 AltRank < 10 且 Sentiment > 0 → 标记为 Social Alpha。
-    LUNAR_KEY 缺失时自动跳过，不中断主流程。
-    """
     if not LUNAR_KEY:
-        print("  [SKIP] LUNAR_KEY 未设置，跳过 LunarCrush 社交数据")
+        print("  [SKIP] LUNAR_KEY 未设置")
         return []
 
     headers = {"Authorization": f"Bearer {LUNAR_KEY}"}
     results: list[dict] = []
 
     for coin_data in gainers_top3:
-        symbol = coin_data["symbol"]                      # e.g. "ALPACA"
-        slug   = _LUNAR_SLUG.get(symbol, symbol.lower())  # fallback：小写 symbol
+        symbol = coin_data["symbol"]
+        slug   = _LUNAR_SLUG.get(symbol, symbol.lower())
 
         try:
             resp = requests.get(
                 f"https://lunarcrush.com/api4/public/coins/{slug}/v1",
-                headers=headers,
-                timeout=12,
-            )
+                headers=headers, timeout=12)
             if resp.status_code == 401:
-                print(f"  [401] LunarCrush API Key 无效或已过期，请在 LunarCrush 后台"
-                      f" https://lunarcrush.com/developers/api/authentication 重新生成 Key。")
-                break   # 所有币都会失败，直接退出循环
+                print("  [401] LunarCrush Key 已过期，请重新生成。")
+                break
             if resp.status_code == 404:
-                print(f"  [SKIP] {symbol} 不在 LunarCrush 数据库（slug={slug}）")
+                print(f"  [SKIP] {symbol} 不在 LunarCrush 数据库")
                 continue
             resp.raise_for_status()
 
             raw  = resp.json().get("data", {})
             rank = int(raw.get("alt_rank") or 9999)
-            dom  = float(raw.get("social_dominance") or
-                         raw.get("social_volume_global") or 0)
+            dom  = float(raw.get("social_dominance") or 0)
             sent = float(raw.get("sentiment") or 0)
             gal  = float(raw.get("galaxy_score") or 0)
 
@@ -294,7 +399,6 @@ def get_social_alpha(gainers_top3: list[dict]) -> list[dict]:
                 "galaxy_score"    : gal,
                 "is_alpha"        : is_alpha,
             })
-
         except Exception as e:
             print(f"  [WARN] {symbol} LunarCrush 失败: {e}")
 
@@ -302,232 +406,429 @@ def get_social_alpha(gainers_top3: list[dict]) -> list[dict]:
 
 
 # ══════════════════════════════════════════════════════════════
-# 步骤 E：Gemini 逻辑审计（仅对 Social Alpha 币种）
+# Gemini 深度宏观审计（评分制）
 # ══════════════════════════════════════════════════════════════
-def gemini_audit(social_items: list[dict]) -> str:
+def gemini_macro_audit(macro_state: dict, alpha_coins: list[dict]) -> tuple[int, str]:
     """
-    对通过 Social Alpha 双重筛选的币种调用 Gemini 进行
-    3 步链式推理：可信度 / FOMO 风险 / 操作建议。
-    GEMINI_API_KEY 缺失或无 Alpha 币时返回空字符串。
+    返回 (score: int 0-100, analysis: str)
+    未命中或异常 → (0, "")
     """
-    alpha_coins = [x for x in social_items if x.get("is_alpha")]
     if not alpha_coins or not GEMINI_KEY:
         if alpha_coins and not GEMINI_KEY:
-            print("  [SKIP] GEMINI_API_KEY 未设置，跳过 Gemini 审计")
-        return ""
+            print("  [SKIP] GEMINI_API_KEY 未设置")
+        return 0, ""
 
     try:
         import google.generativeai as genai
         genai.configure(api_key=GEMINI_KEY)
         model = genai.GenerativeModel("gemini-1.5-flash")
 
-        coin_desc = "\n".join(
-            f"  • {x['symbol']}: 24h合约涨幅{x['pct']:.2f}%，"
-            f"AltRank #{x['alt_rank']}，"
-            f"社交占比 {x['social_dominance']:.2f}%，"
+        coins_desc = "\n".join(
+            f"  • {x['symbol']}: 合约24h涨幅{x['pct']:.2f}%，"
+            f"AltRank #{x['alt_rank']}，社交占比{x['social_dominance']:.2f}%，"
             f"Sentiment {x['sentiment']:.1f}"
             for x in alpha_coins
         )
 
-        prompt = (
-            "你是顶级加密量化分析师，擅长识别社交驱动型行情。\n"
-            "以下币种同时满足：合约24h涨幅榜前三 + AltRank<10 + Sentiment正面。\n\n"
-            f"{coin_desc}\n\n"
-            "请完成 3 步审计（每步≤25字，中文）：\n"
-            "① 价格上涨与社交热度相关性是否可信？\n"
-            "② 存在哪种主要风险（散户FOMO / 庄家出货 / 真实叙事驱动）？\n"
-            "③ 最终结论：规避 / 观察 / 轻仓关注？给出理由。\n\n"
-            "格式：直接输出三行，每行以①②③开头，不需要任何其他说明。"
+        macro_desc = (
+            f"黄金 {macro_state['gold_pct']:+.2f}%（{'上涨' if macro_state['gold_up'] else '未涨'}）、"
+            f"BTC {macro_state['btc_pct']:+.2f}%（{'上涨' if macro_state['btc_up'] else '未涨'}）、"
+            f"美股指数 {macro_state['stock_avg_pct']:+.2f}%（{'正常' if macro_state['stock_ok'] else '暴跌'}）"
         )
 
-        resp = model.generate_content(prompt)
-        audit = resp.text.strip()
-        print(f"  [Gemini] 审计完成")
-        return audit
+        prompt = (
+            "你是全球顶级加密宏观量化分析师。当前市场同时出现以下宏观共振信号：\n\n"
+            f"【宏观环境】{macro_desc}\n\n"
+            f"【热点 Alpha 候选】\n{coins_desc}\n\n"
+            "请执行深度逻辑审计，完成以下4步（每步≤30字，中文）：\n"
+            "① 宏观环境是否支持风险资产上行？理由。\n"
+            "② 热点币的涨幅是否由真实叙事驱动（非庄家拉盘）？\n"
+            "③ 最大风险点是什么（流动性陷阱 / 假突破 / FOMO情绪）？\n"
+            "④ 综合建议：规避 / 观察 / 轻仓关注 / 积极布局？\n\n"
+            "最后输出一行：【评分: XX】（XX为0-100的整数，"
+            "95+代表极高确信度可操作，85-94代表高价值潜伏，<85代表观望）\n\n"
+            "严格按照①②③④【评分: XX】格式输出，不要任何多余内容。"
+        )
+
+        resp  = model.generate_content(prompt)
+        text  = resp.text.strip()
+
+        # 提取评分
+        import re
+        m     = re.search(r"【评分[：:]\s*(\d+)】", text)
+        score = int(m.group(1)) if m else 0
+        print(f"  [Gemini] 审计完成，评分：{score}")
+        return score, text
 
     except Exception as e:
         print(f"  [WARN] Gemini 审计失败: {e}")
-        return ""
+        return 0, ""
+
+
+# ══════════════════════════════════════════════════════════════
+# 自动交易信号（评分 ≥ SCORE_AUTO）
+# ══════════════════════════════════════════════════════════════
+def auto_trade_signal(alpha_coin: dict, score: int) -> str:
+    """
+    若 AUTO_TRADE=true 且 BN_KEY/BN_SECRET 已配置，执行实际下单；
+    否则仅生成信号文案推送 Telegram。
+    返回信号文案字符串（无论是否实际下单）。
+    """
+    symbol   = alpha_coin["symbol"]
+    price    = alpha_coin["price"]
+    margin   = INITIAL_CAPITAL * TRADE_PCT         # 500 USDT
+    notional = margin * LEVERAGE                   # 2500 USDT
+    qty      = round(notional / price, 4) if price > 0 else 0
+
+    sig_text = (
+        f"🚨 <b>AUTO SIGNAL — 宏观共振激活</b>\n"
+        f"  标的：<b>{symbol}/USDT 永续</b>\n"
+        f"  方向：<b>LONG</b>\n"
+        f"  杠杆：<b>{LEVERAGE}x</b>\n"
+        f"  保证金：<b>{margin:.0f} USDT</b>（总仓位 {notional:.0f} USDT）\n"
+        f"  参考入场价：<code>{price:,.4f}</code>  数量：<code>{qty}</code>\n"
+        f"  Gemini 评分：<b>{score}/100</b>\n"
+    )
+
+    if AUTO_TRADE and BN_KEY and BN_SECRET:
+        try:
+            ex = make_exchange(private=True)
+            ex.load_markets()
+            ex.set_leverage(LEVERAGE, f"{symbol}/USDT:USDT")
+            order = ex.create_market_buy_order(
+                f"{symbol}/USDT:USDT",
+                qty,
+                {"reduceOnly": False}
+            )
+            sig_text += f"  ✅ 实际下单成功：OrderID <code>{order['id']}</code>\n"
+            print(f"  [AUTO TRADE] 下单成功：{symbol} qty={qty}")
+        except Exception as e:
+            sig_text += f"  ⚠️ 自动下单失败（信号仍有效）：{e}\n"
+            print(f"  [AUTO TRADE] 下单失败: {e}")
+    else:
+        sig_text += "  📋 <i>仅信号，未实际下单（需设置 AUTO_TRADE=true + Binance Keys）</i>\n"
+
+    return sig_text
 
 
 # ══════════════════════════════════════════════════════════════
 # 格式化工具
 # ══════════════════════════════════════════════════════════════
 def _fmt(price: float) -> str:
-    if price >= 1000:
-        return f"{price:,.2f}"
-    if price >= 1:
-        return f"{price:.4f}"
+    if price >= 1000: return f"{price:,.2f}"
+    if price >= 1:    return f"{price:.4f}"
     return f"{price:.6f}"
 
 def _vol(v: float) -> str:
-    if v >= 1e9:
-        return f"{v/1e9:.2f}B"
-    if v >= 1e6:
-        return f"{v/1e6:.1f}M"
+    if v >= 1e9: return f"{v/1e9:.2f}B"
+    if v >= 1e6: return f"{v/1e6:.1f}M"
     return f"{v:,.0f}"
 
+def _sign(pct: float) -> str:
+    return "+" if pct >= 0 else ""
+
+def _arrow(pct: float) -> str:
+    if pct >  1.0: return "↑↑"
+    if pct >  0.1: return "↑"
+    if pct < -1.0: return "↓↓"
+    if pct < -0.1: return "↓"
+    return "→"
+
 
 # ══════════════════════════════════════════════════════════════
-# 构建 Telegram 报告
+# 构建《猎场日报》Telegram 报告
 # ══════════════════════════════════════════════════════════════
-def build_message(
-    proxy_ip: str,
-    key_tickers: list[dict],
-    gainers: list[dict],
-    losers: list[dict],
-    social_items: list[dict] | None = None,
-    gemini_text: str = "",
+def build_daily_report(
+    proxy_ip    : str,
+    class1      : list[dict],
+    class2      : list[dict],
+    class3      : dict,
+    gainers     : list[dict],
+    losers      : list[dict],
+    macro_state : dict,
+    social_items: list[dict],
+    score       : int,
+    gemini_text : str,
+    trade_sig   : str,
 ) -> str:
-    utc_now = datetime.now(timezone.utc)
-    cst_now = utc_now + timedelta(hours=8)
+    now_utc  = datetime.now(timezone.utc)
+    now_wita = now_utc + WITA
+    ts = (f"🕐 {now_wita.strftime('%Y-%m-%d %H:%M')} 巴厘岛时间  "
+          f"({now_utc.strftime('%H:%M')} UTC)")
 
-    time_str = (
-        f"🕐 {cst_now.strftime('%Y-%m-%d %H:%M:%S')} 北京时间  "
-        f"({utc_now.strftime('%H:%M:%S')} UTC)"
+    # ── 宏观势能摘要 ──────────────────────────────────────────
+    def _strength(pct: float) -> str:
+        if pct >  2: return "强势 ↑↑"
+        if pct >  0: return "偏强 ↑"
+        if pct > -2: return "偏弱 ↓"
+        return "弱势 ↓↓"
+
+    gold_sym  = class3.get("symbol", "XAUT")
+    gold_pct  = class3.get("pct", 0)
+    btc_pct   = macro_state["btc_pct"]
+    eth_pct   = macro_state["eth_pct"]
+    stock_avg = macro_state["stock_avg_pct"]
+    res_flag  = macro_state["is_resonance"]
+
+    macro_line = (
+        f"  类3 黄金 {gold_sym}：{_strength(gold_pct)}（{_sign(gold_pct)}{gold_pct:.2f}%）\n"
+        f"  类1 BTC：{_strength(btc_pct)}（{_sign(btc_pct)}{btc_pct:.2f}%）\n"
+        f"  类1 ETH：{_strength(eth_pct)}（{_sign(eth_pct)}{eth_pct:.2f}%）\n"
+        f"  类2 美股均值：{_strength(stock_avg)}（{_sign(stock_avg)}{stock_avg:.2f}%）\n"
     )
 
-    # 核心标的区块
-    key_block = ""
-    for t in key_tickers:
-        sign = "+" if t["pct"] >= 0 else ""
-        key_block += (
-            f"  {t['symbol']:<5} "
-            f"<code>{_fmt(t['price'])}</code>  "
-            f"<code>{sign}{t['pct']:.2f}%</code>\n"
+    resonance_badge = (
+        "🔥 <b>宏观共振激活</b> — 黄金+BTC同涨，美股未暴跌"
+        if res_flag else
+        "😴 <b>宏观共振未激活</b> — 系统正在休眠，正在过滤当前市场噪音"
+    )
+
+    # ── 类1 区块 ──────────────────────────────────────────────
+    c1_block = ""
+    for t in class1:
+        c1_block += (
+            f"  {t['symbol']:<5} <code>{_fmt(t['price'])}</code>  "
+            f"<code>{_sign(t['pct'])}{t['pct']:.2f}%</code> {_arrow(t['pct'])}\n"
             f"       成交额 <code>{_vol(t['volume_usd'])}</code>  "
             f"OI <code>{_vol(t['oi'])}</code>\n"
         )
 
+    # ── 类2 区块 ──────────────────────────────────────────────
+    c2_block = ""
+    for t in class2:
+        if t.get("available") and t["price"] > 0:
+            c2_block += (
+                f"  {t['symbol']:<6} <code>{_fmt(t['price'])}</code>  "
+                f"<code>{_sign(t['pct'])}{t['pct']:.2f}%</code> {_arrow(t['pct'])}\n"
+            )
+        else:
+            c2_block += f"  {t['symbol']:<6} <i>未上市</i>\n"
+    if not c2_block:
+        c2_block = "  （类2标的暂未在币安上市）\n"
+
+    # ── 类3 区块 ──────────────────────────────────────────────
+    if class3.get("available") and class3["price"] > 0:
+        c3_block = (
+            f"  {gold_sym} <code>{_fmt(class3['price'])}</code>  "
+            f"<code>{_sign(gold_pct)}{gold_pct:.2f}%</code> {_arrow(gold_pct)}\n"
+            f"  成交额 <code>{_vol(class3['volume_usd'])}</code>\n"
+        )
+    else:
+        c3_block = "  （黄金合约暂无数据）\n"
+
+    # ── 类4 涨跌榜 ────────────────────────────────────────────
     def rank_block(items: list[dict]) -> str:
-        if not items:
-            return "  暂无数据\n"
+        if not items: return "  暂无数据\n"
         out = ""
         for i, it in enumerate(items, 1):
-            sign = "+" if it["pct"] >= 0 else ""
             out += (
                 f"  {i:>2}. {it['symbol']:<10}"
-                f"<code>{sign}{it['pct']:.2f}%</code>  "
-                f"<code>{_fmt(it['price'])}</code>\n"
+                f"<code>{_sign(it['pct'])}{it['pct']:.2f}%</code>  "
+                f"<code>{_fmt(it['price'])}</code>  "
+                f"Vol <code>{_vol(it['volume_usd'])}</code>\n"
             )
         return out
 
-    # ── 社交 Alpha 区块 ──────────────────────────────────────
+    # ── 社交 Alpha 区块 ───────────────────────────────────────
     social_block = ""
     if social_items:
-        social_block = "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        social_block += "🧠 <b>涨幅榜 Top 3 · Social Alpha 扫描</b>\n"
+        social_block = "━━━━━━━━━━━━━━━━━━━━━━━━━━\n🧠 <b>社交 Alpha 扫描（类4 Top3）</b>\n"
         for s in social_items:
-            alpha_badge = " 🔥<b>ALPHA</b>" if s["is_alpha"] else ""
+            badge = " 🔥<b>ALPHA</b>" if s["is_alpha"] else ""
             social_block += (
-                f"  <b>{s['symbol']}</b>{alpha_badge}\n"
-                f"  社交热度排名：<code>#{s['alt_rank']}</code>  "
-                f"全网讨论占比：<code>{s['social_dominance']:.2f}%</code>\n"
-                f"  情绪指数：<code>{s['sentiment']:.1f}</code>  "
-                f"Galaxy Score：<code>{s['galaxy_score']:.1f}</code>\n"
+                f"  <b>{s['symbol']}</b>{badge}  "
+                f"社交排名 <code>#{s['alt_rank']}</code>  "
+                f"讨论占比 <code>{s['social_dominance']:.2f}%</code>  "
+                f"情绪 <code>{s['sentiment']:.1f}</code>\n"
             )
 
-    # ── Gemini 审计区块 ──────────────────────────────────────
+    # ── Gemini 审计区块 ───────────────────────────────────────
     gemini_block = ""
     if gemini_text:
+        score_badge = "🚨 AUTO SIGNAL" if score >= SCORE_AUTO else (
+                      "⚡ 高价值潜伏"  if score >= SCORE_ALERT else "📋 观望")
         gemini_block = (
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "🤖 <b>Gemini 逻辑审计（Social Alpha）</b>\n"
+            f"🤖 <b>Gemini 宏观审计</b>  {score_badge} <code>{score}/100</code>\n"
             f"{gemini_text}\n"
         )
 
+    # ── 交易信号区块 ──────────────────────────────────────────
+    trade_block = f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n{trade_sig}" if trade_sig else ""
+
     return (
-        "🚀 <b>猎人系统：住宅代理链路已打通</b>\n"
-        f"{time_str}\n"
+        "🏹 <b>Sovereign Hunter V4.1 · 猎场日报</b>\n"
+        f"{ts}\n"
         f"🌐 出口 IP：<code>{proxy_ip}</code>\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "📌 <b>核心标的（币安永续合约）</b>\n"
-        f"{key_block}"
+        "📡 <b>宏观势能摘要</b>\n"
+        f"{macro_line}"
+        f"{resonance_badge}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🟢 <b>合约 24h 涨幅榜 Top 10</b>\n"
+        "🏔️ <b>类1 压舱石</b>\n"
+        f"{c1_block}"
+        "📈 <b>类2 美股科技代币</b>\n"
+        f"{c2_block}"
+        "🥇 <b>类3 贵金属（黄金）</b>\n"
+        f"{c3_block}"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🟢 <b>类4 热点猎场 涨幅 Top10</b>（Vol > $50M）\n"
         f"{rank_block(gainers)}"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔴 <b>合约 24h 跌幅榜 Top 10</b>\n"
+        "🔴 <b>类4 热点猎场 跌幅 Top10</b>\n"
         f"{rank_block(losers)}"
         f"{social_block}"
         f"{gemini_block}"
+        f"{trade_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>Binance fapi（住宅代理） · LunarCrush · Gemini</i>"
+        "🔗 <i>Binance fapi（住宅代理） · LunarCrush · Gemini 1.5 Flash</i>"
     )
 
 
 # ══════════════════════════════════════════════════════════════
-# 发送 Telegram
+# Telegram 发送（自动分段，规避 4096 字符限制）
 # ══════════════════════════════════════════════════════════════
 def send_telegram(text: str) -> None:
-    resp = requests.post(
-        f"{TG_API_URL}/sendMessage",
-        json={"chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"},
-        timeout=15,
-    )
-    if resp.ok:
-        print("[OK] Telegram 消息已发送")
-    else:
-        print(f"[ERR] Telegram 失败 {resp.status_code}: {resp.text[:200]}")
+    MAX = 4000
+    chunks = [text[i:i+MAX] for i in range(0, len(text), MAX)]
+    for chunk in chunks:
+        resp = requests.post(
+            f"{TG_API_URL}/sendMessage",
+            json={"chat_id": TG_CHAT_ID, "text": chunk, "parse_mode": "HTML"},
+            timeout=15,
+        )
+        if resp.ok:
+            print("[OK] Telegram 消息已发送")
+        else:
+            print(f"[ERR] Telegram 失败 {resp.status_code}: {resp.text[:200]}")
+        time.sleep(0.3)
 
 
 # ══════════════════════════════════════════════════════════════
-# 主流程
+# 单次完整采集 + 推送（核心流程）
+# ══════════════════════════════════════════════════════════════
+def run_once(proxy_ip: str, exchange: ccxt.binance) -> None:
+    markets = exchange.markets
+
+    # ── 类1 ──────────────────────────────────────────────────
+    print("\n[1] 类1 压舱石...")
+    class1 = get_class1(exchange)
+
+    # ── 类2 ──────────────────────────────────────────────────
+    print("\n[2] 类2 美股科技代币...")
+    class2 = get_class2(exchange, markets)
+
+    # ── 类3 ──────────────────────────────────────────────────
+    print("\n[3] 类3 贵金属（黄金）...")
+    class3 = get_class3(exchange, markets)
+
+    # ── 类4 ──────────────────────────────────────────────────
+    print("\n[4] 类4 热点猎场（流动性过滤）...")
+    gainers, losers = get_class4(exchange)
+    if gainers:
+        print("  涨幅 Top3:", [(g["symbol"], f"{g['pct']:.2f}%") for g in gainers[:3]])
+
+    # ── 宏观共振 ──────────────────────────────────────────────
+    print("\n[5] 宏观共振判断...")
+    is_resonance, macro_state = check_macro_resonance(class1, class2, class3)
+
+    # ── 社交 Alpha（只在共振时扫描，节省 API 配额）──────────
+    social_items: list[dict] = []
+    if is_resonance and gainers:
+        print("\n[6] Social Alpha 扫描（共振激活）...")
+        social_items = get_social_alpha(gainers[:3])
+    else:
+        print("\n[6] Social Alpha：跳过（宏观共振未激活）")
+
+    alpha_coins = [x for x in social_items if x.get("is_alpha")]
+
+    # ── Gemini 深度审计（满足完整共振条件才触发）────────────
+    score       = 0
+    gemini_text = ""
+    trade_sig   = ""
+
+    if is_resonance and alpha_coins:
+        print("\n[7] Gemini 宏观深度审计...")
+        score, gemini_text = gemini_macro_audit(macro_state, alpha_coins)
+
+        if score >= SCORE_AUTO:
+            print(f"\n[8] 评分 {score} ≥ {SCORE_AUTO}，生成自动交易信号...")
+            trade_sig = auto_trade_signal(alpha_coins[0], score)
+        elif score >= SCORE_ALERT:
+            print(f"\n[8] 评分 {score}，高价值潜伏机会")
+        else:
+            print(f"\n[8] 评分 {score} < {SCORE_ALERT}，不发出信号")
+    else:
+        print("\n[7/8] Gemini 审计：跳过（条件未满足）")
+
+    # ── 构建 + 推送 ───────────────────────────────────────────
+    print("\n[9] 推送《猎场日报》...")
+    report = build_daily_report(
+        proxy_ip, class1, class2, class3,
+        gainers, losers, macro_state,
+        social_items, score, gemini_text, trade_sig,
+    )
+    send_telegram(report)
+
+    print("\n✅ 本次播报完成")
+
+
+# ══════════════════════════════════════════════════════════════
+# 主入口（支持 --now 立即执行 / 默认调度模式）
 # ══════════════════════════════════════════════════════════════
 def main():
-    print("═" * 54)
-    print("  猎人系统 · 住宅代理版（单次执行）")
-    print("═" * 54)
+    parser = argparse.ArgumentParser(description="Sovereign Hunter V4.1: Macro Pulse")
+    parser.add_argument("--now", action="store_true",
+                        help="立即执行一次（跳过定时等待）")
+    args = parser.parse_args()
 
-    # A. 验证代理
+    print("═" * 60)
+    print("  Sovereign Hunter V4.1: Macro Pulse")
+    print("  四猎场 · 宏观共振 · 每日 16:00 WITA 播报")
+    print("═" * 60)
+
+    # 代理 + 交易所初始化（只做一次）
     print("\n[A] 验证住宅代理...")
     proxy_ip = verify_proxy()
 
-    # B. 初始化 ccxt
-    print("\n[B] 初始化 ccxt → Binance 合约...")
+    print("\n[B] 初始化 ccxt Binance 合约...")
     exchange = make_exchange()
-
-    # 加载市场（必须先调用）
-    print("  → 加载市场列表...")
     try:
         exchange.load_markets()
         print(f"  [OK] 市场加载完成，共 {len(exchange.markets)} 个交易对")
     except Exception as e:
-        print(f"\n[FATAL] 市场加载失败（代理或网络问题）: {e}")
+        print(f"\n[FATAL] 市场加载失败: {e}")
         sys.exit(1)
 
-    # 核心标的价格 + OI
-    print("\n  核心标的实时数据：")
-    key_tickers = get_key_tickers(exchange)
+    if args.now:
+        print("\n[--now 模式] 立即执行一次...\n")
+        run_once(proxy_ip, exchange)
+        return
 
-    # C. 全市场涨跌榜
-    print("\n[C] 获取合约 24h 涨跌幅榜...")
-    gainers, losers = get_futures_rankings(exchange)
-    if gainers:
-        print("  涨幅 Top 3:", [(g["symbol"], f"{g['pct']:.2f}%") for g in gainers[:3]])
-    if losers:
-        print("  跌幅 Top 3:", [(l["symbol"], f"{l['pct']:.2f}%") for l in losers[:3]])
+    # ── 定时调度循环 ───────────────────────────────────────────
+    print(f"\n[调度] 等待每天 {DAILY_HOUR:02d}:00 巴厘岛时间（WITA = UTC+8）...")
+    print("  提示：启动时加 --now 参数可立即执行一次。\n")
 
-    # D. Social Alpha（LunarCrush）
-    print("\n[D] Social Alpha 扫描（涨幅榜 Top 3）...")
-    social_items = get_social_alpha(gainers[:3])
-    alpha_count  = sum(1 for s in social_items if s["is_alpha"])
-    print(f"  Social Alpha 命中：{alpha_count} 个")
+    last_run_date = None   # 防止同一天重复触发
 
-    # E. Gemini 逻辑审计
-    gemini_text = ""
-    if alpha_count:
-        print("\n[E] Gemini 逻辑审计...")
-        gemini_text = gemini_audit(social_items)
+    while True:
+        now_wita     = datetime.now(timezone.utc) + WITA
+        today        = now_wita.date()
+        current_hour = now_wita.hour
+        current_min  = now_wita.minute
 
-    # F. 构建并推送
-    print("\n[F] 推送 Telegram 报告...")
-    msg = build_message(proxy_ip, key_tickers, gainers, losers, social_items, gemini_text)
-    send_telegram(msg)
+        if (current_hour == DAILY_HOUR and
+                current_min < 5 and          # 窗口期 5 分钟内触发
+                last_run_date != today):
+            print(f"\n[调度] {now_wita.strftime('%H:%M')} WITA — 触发每日播报")
+            try:
+                run_once(proxy_ip, exchange)
+            except Exception as e:
+                print(f"[ERROR] 播报异常: {e}")
+                send_telegram(f"⚠️ Sovereign Hunter V4.1 播报异常：{e}")
+            last_run_date = today
+            print(f"\n[调度] 下次播报：明天 {DAILY_HOUR:02d}:00 WITA")
 
-    print("\n" + "═" * 54)
-    print("  ✅ 完成")
-    print("═" * 54)
+        time.sleep(60)   # 每分钟检查一次
 
 
 if __name__ == "__main__":

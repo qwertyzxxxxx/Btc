@@ -26,6 +26,40 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 
 See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
 
+## Sovereign Hunter V4.1: Macro Pulse ⭐ LATEST
+
+四猎场宏观共振量化系统，主文件 `radar_probe.py`。
+
+- **工作流**: `Sovereign Hunter V4.1`（控制台模式，`autoStart: false`）
+- **运行方式**: `python3.11 radar_probe.py`（调度守护进程）；加 `--now` 立即执行一次
+- **调度**: 每天 16:00 WITA（巴厘岛时间 = UTC+8）自动推送《猎场日报》
+
+### 四猎场架构
+| 类 | 标的 | 作用 |
+|---|---|---|
+| 类1 压舱石 | BTC / ETH / SOL | 加密市场大盘强弱 |
+| 类2 美股科技 | SNDK / QQQ（MUU 未上市） | 宏观风险偏好 |
+| 类3 贵金属 | XAUT（黄金） | 避险信号 |
+| 类4 热点猎场 | 合约涨幅榜 Vol>$50M 过滤 | Alpha 候选 |
+
+### 宏观共振触发条件（全部满足才激活）
+1. 类3 黄金涨幅 > +0.3%
+2. 类1 BTC 涨幅 > +0.3%
+3. 类2 美股最弱标的跌幅 > -3%（未暴跌）
+4. 类4 热点中存在 AltRank<10 且 Sentiment>0 的社交 Alpha 币
+
+### 评分制输出
+- Gemini 深度审计：0-100 分
+- ≥ 95 分 → 自动交易信号（5x 杠杆，10% 仓位 = 500 USDT）
+- 85-94 分 → Telegram"高价值潜伏机会"提醒
+- < 85 分 → 观望，记录日志
+
+### 关键配置
+- 初始资金: 5000 USDT
+- 自动下单开关: `AUTO_TRADE=true`（Replit Secret）+ `BINANCE_KEY`/`BINANCE_SECRET`
+- 休眠文案（共振未激活时）: "系统正在休眠，正在过滤当前市场噪音"
+- 代理: iProyal 住宅轮换代理，德国出口（`_country-de`）
+
 ## Intelligence Hunter V3.1: Logic Master
 
 事件驱动分层触发系统，位于 `intelligence_hunter_v3_1/` 目录。
