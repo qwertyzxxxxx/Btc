@@ -124,9 +124,8 @@ def make_exchange() -> ccxt.binance:
         # 不传 apiKey/secret → 全程用公开端点，不触发 SAPI 认证
         "proxies"  : proxies,
         "options"  : {
-            "defaultType"        : "future",
+            "defaultType"            : "future",   # 永续合约
             "adjustForTimeDifference": True,
-            "fetchMarkets"       : ["swap"],   # 只加载永续合约市场
         },
         "timeout"  : 20000,
         "enableRateLimit": True,
