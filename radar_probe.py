@@ -1,7 +1,7 @@
 """
-Sovereign Hunter V4.1: Macro Pulse
+Sovereign Hunter V4.3.1: Macro Pulse — Sniper Edition
 ════════════════════════════════════════════════════════════
-四猎场宏观共振量化系统
+四猎场宏观共振 + 分级猎杀量化系统
 
   类1 (压舱石)  : BTC / ETH / SOL
   类2 (美股科技): MUU / SNDK / QQQ  (币安已上线合约/现货)
@@ -1063,6 +1063,257 @@ def gemini_news_analysis(news_items: list[dict]) -> tuple[int, str]:
 
 
 # ══════════════════════════════════════════════════════════════
+# V4.3.1 新增：新闻雷达自检
+# ══════════════════════════════════════════════════════════════
+def test_news_sensor() -> bool:
+    """
+    启动自检：连接 CryptoPanic v2 API，抓取 1 小时内 Important 新闻。
+    成功 → Telegram 推送上线确认。失败 → 降级到 RSS，静默继续。
+    """
+    if not CRYPTOPANIC_KEY:
+        print("  [新闻雷达] CRYPTOPANIC_KEY 未设置，跳过自检")
+        return False
+    try:
+        r = requests.get(
+            "https://cryptopanic.com/api/growth/v2/posts/",
+            params={"auth_token": CRYPTOPANIC_KEY, "public": "true",
+                    "kind": "news", "filter": "important"},
+            proxies=PROXIES, timeout=15,
+        )
+        if r.status_code != 200:
+            print(f"  [新闻雷达] API 返回 {r.status_code}，自检失败")
+            return False
+
+        now_utc = datetime.now(timezone.utc)
+        results = r.json().get("results", [])
+        recent  = []
+        for p in results:
+            try:
+                pub   = datetime.fromisoformat(p["published_at"].replace("Z", "+00:00"))
+                age_h = (now_utc - pub).total_seconds() / 3600
+                if age_h <= 1:
+                    recent.append(p["title"])
+            except Exception:
+                pass
+            if len(recent) >= 5:
+                break
+
+        count = len(recent)
+        print(f"  [新闻雷达] 1小时内 Important 新闻: {count} 条")
+
+        # 构建并发送确认消息
+        if recent:
+            headlines = "\n".join(
+                f"  {i+1}. {_html.escape(t[:70])}{'…' if len(t)>70 else ''}"
+                for i, t in enumerate(recent)
+            )
+            msg = (
+                "✅ <b>猎人系统：新闻雷达已上线，全球资讯已实时接入</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📡 CryptoPanic v2 API 连接正常\n"
+                f"📰 1小时内 Important 级别新闻 <code>{count}</code> 条：\n"
+                f"{headlines}\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                "🔗 <i>Sovereign Hunter V4.3.1 · Sniper Edition · 全系统就绪</i>"
+            )
+        else:
+            msg = (
+                "✅ <b>猎人系统：新闻雷达已上线</b>\n"
+                "📡 CryptoPanic v2 API 连接正常（当前1小时内暂无 Important 级别新闻）\n"
+                "🔗 <i>Sovereign Hunter V4.3.1 · 全系统待命</i>"
+            )
+        send_telegram(msg)
+        return True
+
+    except Exception as e:
+        print(f"  [新闻雷达] 自检异常: {e}")
+        return False
+
+
+# ══════════════════════════════════════════════════════════════
+# V4.3.1 新增：盘口深度审计
+# ══════════════════════════════════════════════════════════════
+def get_order_book_depth(exchange: ccxt.binance, symbol: str) -> dict:
+    """
+    拉取 symbol 的买卖单深度（Top 20 档），计算：
+      - bid_vol / ask_vol 比值（>1.3 → 买盘积极，<0.7 → 压单诱多）
+      - 结论：'买盘主导'/'卖盘主导'/'均衡'
+    """
+    try:
+        ob      = exchange.fetch_order_book(symbol, limit=20)
+        bids    = ob.get("bids", [])   # [[price, qty], ...]
+        asks    = ob.get("asks", [])
+        bid_vol = sum(p * q for p, q in bids) if bids else 0
+        ask_vol = sum(p * q for p, q in asks) if asks else 0
+        ratio   = bid_vol / ask_vol if ask_vol > 0 else 1.0
+
+        if ratio >= 1.3:
+            conclusion = "买盘主导 ↑（做多信号）"
+        elif ratio <= 0.7:
+            conclusion = "卖盘压制 ↓（警惕诱多）"
+        else:
+            conclusion = "买卖均衡（方向不明）"
+
+        return {
+            "symbol":     symbol,
+            "bid_vol":    bid_vol,
+            "ask_vol":    ask_vol,
+            "ratio":      ratio,
+            "conclusion": conclusion,
+        }
+    except Exception as e:
+        print(f"  [WARN] 盘口深度获取失败({symbol}): {e}")
+        return {"symbol": symbol, "ratio": 1.0, "conclusion": "盘口数据不可用", "bid_vol": 0, "ask_vol": 0}
+
+
+# ══════════════════════════════════════════════════════════════
+# V4.3.1 新增：Gemini 狙击手审计（新闻 + 盘口 → A级作战方案）
+# ══════════════════════════════════════════════════════════════
+def gemini_sniper_audit(
+    news_items  : list[dict],
+    coin_symbol : str,
+    coin_price  : float,
+    depth       : dict,
+) -> tuple[int, str]:
+    """
+    针对单一标的，结合利好新闻 + 盘口深度，生成 A 级作战方案。
+    返回 (score 0-100, plan_text)。
+    """
+    if not GEMINI_KEY:
+        return 0, ""
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_KEY)
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
+
+        news_ctx = "\n".join(
+            f"  [{i+1}] {n['title'][:80]}"
+            for i, n in enumerate(news_items[:5])
+        )
+        depth_ctx = (
+            f"  标的：{coin_symbol}  当前价：${coin_price:,.4f}\n"
+            f"  买盘量(USD)：${depth['bid_vol']:,.0f}\n"
+            f"  卖盘量(USD)：${depth['ask_vol']:,.0f}\n"
+            f"  买卖比：{depth['ratio']:.2f}  结论：{depth['conclusion']}"
+        )
+
+        prompt = (
+            "你是顶级加密量化狙击手，专注新闻驱动的短线爆发机会。\n\n"
+            f"【触发新闻】\n{news_ctx}\n\n"
+            f"【盘口深度（Top20档）】\n{depth_ctx}\n\n"
+            "请输出【A级作战方案】（中文，严格按以下格式）：\n\n"
+            "【入场逻辑】：新闻与盘口共同支撑的做多/做空理由（2句）\n"
+            "【入场区间】：$X.XX ~ $X.XX\n"
+            "【止损建议】：$X.XX（-X%，触发条件）\n"
+            "【止盈目标】：第一目标 $X.XX（+X%）  第二目标 $X.XX（+X%）\n"
+            "【盘口风险】：根据买卖比判断是否存在大户压单风险（1句）\n"
+            "【综合评分】：XX\n\n"
+            "注：综合评分 0-100，判断此次新闻驱动机会的可执行性。\n"
+            "最后一行必须严格为「【综合评分】：XX」，XX 为纯数字。"
+        )
+
+        resp = model.generate_content(prompt)
+        text = resp.text.strip()
+
+        score = 0
+        for line in reversed(text.splitlines()):
+            if "综合评分" in line:
+                m = re.search(r"(\d+)", line)
+                if m:
+                    score = min(100, int(m.group(1)))
+                break
+
+        print(f"  [狙击] {coin_symbol} 作战方案生成  综合评分: {score}/100")
+        return score, text
+
+    except Exception as e:
+        print(f"  [WARN] Gemini 狙击审计失败({coin_symbol}): {e}")
+        return 0, ""
+
+
+# ══════════════════════════════════════════════════════════════
+# V4.3.1 新增：新闻驱动分级猎杀触发器
+# ══════════════════════════════════════════════════════════════
+# 受新闻利好影响的优先标的（按类4动态排序，此处设固定候选）
+SNIPER_CANDIDATES = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+
+def sniper_news_trigger(
+    exchange   : ccxt.binance,
+    news_items : list[dict],
+    news_score : int,
+    news_analysis: str,
+) -> None:
+    """
+    严禁死等宏观共振！
+    只要 news_score ≥ NEWS_CRITICAL(85) 且存在 Important 利好新闻：
+      1. 识别受影响币种（从新闻 currencies 字段提取，兜底用 BTC）
+      2. 拉取盘口深度（Top20 档）
+      3. Gemini 生成 A 级作战方案
+      4. 推送 Telegram【A级作战方案】特快通知
+    """
+    imp_news = [n for n in news_items if n.get("is_important")]
+    if not imp_news:
+        return
+
+    now_bj_ts = (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d %H:%M")
+
+    # 从 Important 新闻中提取受影响币种，优先类1
+    affected: list[str] = []
+    for n in imp_news[:3]:
+        for code in n.get("currencies", []):
+            sym = f"{code}/USDT:USDT"
+            if sym in exchange.markets and sym not in affected:
+                affected.append(sym)
+    if not affected:
+        affected = ["BTC/USDT:USDT"]   # 宏观新闻默认审计 BTC
+    affected = affected[:2]            # 最多同时审计 2 个标的
+
+    print(f"  [狙击] 受影响标的: {affected}")
+
+    for sym in affected:
+        # 拉取实时价格
+        try:
+            tk    = exchange.fetch_ticker(sym)
+            price = tk["last"] or 0.0
+        except Exception:
+            price = 0.0
+
+        # 盘口深度审计
+        print(f"  [狙击] 拉取盘口深度: {sym}...")
+        depth = get_order_book_depth(exchange, sym)
+
+        # Gemini A级作战方案
+        print(f"  [狙击] 生成 A级作战方案: {sym}...")
+        score, plan = gemini_sniper_audit(imp_news, sym, price, depth)
+
+        if score < NEWS_CRITICAL:
+            print(f"  [狙击] {sym} 综合评分 {score} < {NEWS_CRITICAL}，跳过推送")
+            continue
+
+        # ── 推送 A 级作战方案 ────────────────────────────────
+        short_sym    = sym.split("/")[0]
+        top_headline = _html.escape(imp_news[0]["title"][:80])
+        safe_plan    = _html.escape(plan)
+        alert = (
+            "🎯🎯 <b>Sovereign Hunter V4.3.1 · A级作战方案</b> 🎯🎯\n"
+            f"🕐 {now_bj_ts} 北京时间\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📰 <b>触发新闻：</b>{top_headline}\n"
+            f"🎯 <b>标的：</b><code>{short_sym}</code>  "
+            f"现价：<code>${price:,.2f}</code>\n"
+            f"📊 <b>盘口：</b>{_html.escape(depth['conclusion'])}  "
+            f"买卖比 <code>{depth['ratio']:.2f}</code>\n"
+            f"⭐ <b>综合评分：<code>{score}/100</code></b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<pre>{safe_plan}</pre>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "⚠️ <i>AI 分析仅供参考，不构成投资建议。请自行判断风险。</i>"
+        )
+        print(f"  [狙击] 推送 A级作战方案 → {short_sym}  评分={score}")
+        send_telegram(alert)
+
+
+# ══════════════════════════════════════════════════════════════
 # 巡检模块 D：Gemini 点位方案生成
 # ══════════════════════════════════════════════════════════════
 def gemini_patrol_audit(
@@ -1382,8 +1633,8 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
             patrol_social,
         )
 
-    # ── 新闻情报模块 ───────────────────────────────────────────
-    print("\n  [巡检] 抓取突发新闻情报（CryptoPanic）...")
+    # ── 新闻情报模块（严禁死等共振！先抓新闻）──────────────────
+    print("\n  [巡检] 抓取突发新闻情报（CryptoPanic v2）...")
     news_items    = get_news_intel()
     news_score    = 0
     news_analysis = ""
@@ -1391,23 +1642,12 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         print("  [巡检] Gemini 新闻深度解读...")
         news_score, news_analysis = gemini_news_analysis(news_items)
 
-        # 影响评分 ≥ 85 → 立即发送特快通知（不等巡检报告）
+        # ① 影响评分 ≥ 85 + 存在 Important 利好 → 触发分级猎杀
         if news_score >= NEWS_CRITICAL:
-            now_bj_ts = (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d %H:%M")
-            top_title = _html.escape(news_items[0]["title"][:80])
-            alert_msg = (
-                "🚨🚨 <b>Sovereign Hunter · 突发特快通知</b> 🚨🚨\n"
-                f"🕐 {now_bj_ts} 北京时间\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"📰 <b>头条：</b>{top_title}\n"
-                f"🔴 <b>Gemini 判定：Critical  影响评分 <code>{news_score}/100</code></b>\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"<pre>{_html.escape(news_analysis)}</pre>\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                "⚠️ <i>以上为 AI 分析，不构成投资建议。请结合盘面自行判断。</i>"
-            )
-            print("  [⚡特快] 影响评分≥85，立即推送特快通知...")
-            send_telegram(alert_msg)
+            print("  [⚡狙击] 评分≥85，启动分级猎杀逻辑...")
+            sniper_news_trigger(exchange, news_items, news_score, news_analysis)
+        else:
+            print(f"  [新闻] 评分 {news_score}/100，低于触发阈值，写入简报")
 
     # 账户余额
     print("\n  [巡检] 账户余额查询...")
@@ -1513,14 +1753,16 @@ def _next_patrol_str(now_bj_hour: int) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sovereign Hunter V4.1: Macro Pulse")
+    parser = argparse.ArgumentParser(description="Sovereign Hunter V4.3.1: Sniper Edition")
     parser.add_argument("--now",    action="store_true", help="立即执行一次日报")
     parser.add_argument("--patrol", action="store_true", help="立即执行一次巡检")
+    parser.add_argument("--test-news", action="store_true", help="仅执行新闻雷达自检")
     args = parser.parse_args()
 
     print("═" * 60)
-    print("  Sovereign Hunter V4.1: Macro Pulse")
+    print("  Sovereign Hunter V4.3.1: Macro Pulse — Sniper Edition")
     print("  双调度器 · 日报 16:00 WITA · 6h巡检 0/6/12/18 北京时间")
+    print("  分级猎杀 · 新闻驱动 · 盘口深度审计 · A级作战方案")
     print("═" * 60)
 
     # ── 代理 + 交易所初始化（启动时做一次）───────────────────
@@ -1536,6 +1778,12 @@ def main():
         print(f"\n[FATAL] 市场加载失败: {e}")
         sys.exit(1)
 
+    # ── 仅测试新闻雷达 ────────────────────────────────────────
+    if args.test_news:
+        print("\n[--test-news] 执行新闻雷达自检...")
+        test_news_sensor()
+        return
+
     # ── 立即执行模式 ──────────────────────────────────────────
     if args.now:
         print("\n[--now] 立即执行猎场日报...\n")
@@ -1547,12 +1795,17 @@ def main():
         run_patrol(proxy_ip, exchange)
         return
 
+    # ── 正式调度模式：启动前执行新闻雷达自检 ─────────────────
+    print("\n[C] 新闻雷达自检（CryptoPanic v2）...")
+    test_news_sensor()
+
     # ── 双调度循环 ────────────────────────────────────────────
     patrol_hours_fmt = " / ".join(f"{h:02d}:00" for h in sorted(PATROL_HOURS))
     print(f"\n[调度] 双定时器已挂起：")
     print(f"  📊 6h 巡检  → {patrol_hours_fmt} 北京时间")
     print(f"  📅 猎场日报 → {DAILY_HOUR:02d}:00 北京时间（WITA）")
-    print(f"  提示：--now 立即日报 / --patrol 立即巡检\n")
+    print(f"  🎯 分级猎杀 → 新闻评分≥{NEWS_CRITICAL} 立即触发 A级方案")
+    print(f"  提示：--now 立即日报 / --patrol 立即巡检 / --test-news 雷达自检\n")
 
     last_patrol_key  = None    # (date, hour) 防重复
     last_daily_date  = None    # date 防重复
@@ -1562,6 +1815,9 @@ def main():
     nxt    = _next_patrol_str(now_bj.hour)
     print(f"  ⏰ 下次巡检：{nxt} 北京时间  "
           f"下次日报：{DAILY_HOUR:02d}:00 北京时间")
+
+    _api_err_count  = 0   # 连续 API 错误计数（流量保护）
+    _last_err_alert = 0   # 上次报警时间戳（防重复通知）
 
     while True:
         now_utc  = datetime.now(timezone.utc)
@@ -1576,9 +1832,21 @@ def main():
             print(f"\n[巡检] {now_bj.strftime('%H:%M')} BJ — 触发 6h 巡检报告")
             try:
                 run_patrol(proxy_ip, exchange)
+                _api_err_count = 0          # 成功后重置错误计数
+            except requests.exceptions.ProxyError as e:
+                _api_err_count += 1
+                msg = f"🔴 V4.3.1 代理异常（第{_api_err_count}次）：{str(e)[:120]}\n请检查 PROXY_URL 配置！"
+                print(f"[ERROR] 代理错误: {e}")
+                if time.time() - _last_err_alert > 1800:   # 30分钟内最多报一次
+                    send_telegram(msg)
+                    _last_err_alert = time.time()
+                if _api_err_count >= 3:
+                    print("  [流量保护] 代理连续失败 3 次，休眠 10 分钟...")
+                    time.sleep(600)
+                    _api_err_count = 0
             except Exception as e:
                 print(f"[ERROR] 巡检异常: {e}")
-                send_telegram(f"⚠️ V4.1 6h 巡检异常：{e}")
+                send_telegram(f"⚠️ V4.3.1 6h 巡检异常：{str(e)[:200]}")
             last_patrol_key = patrol_key
             print(f"  ⏰ 下次巡检：{_next_patrol_str(h)} 北京时间")
 
@@ -1587,9 +1855,12 @@ def main():
             print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 触发猎场日报")
             try:
                 run_once(proxy_ip, exchange)
+            except requests.exceptions.ProxyError as e:
+                print(f"[ERROR] 日报代理错误: {e}")
+                send_telegram(f"🔴 V4.3.1 日报代理异常：{str(e)[:120]}")
             except Exception as e:
                 print(f"[ERROR] 日报异常: {e}")
-                send_telegram(f"⚠️ V4.1 日报异常：{e}")
+                send_telegram(f"⚠️ V4.3.1 日报异常：{str(e)[:200]}")
             last_daily_date = today_bj
             print(f"  ⏰ 下次日报：明天 {DAILY_HOUR:02d}:00 BJ")
 
