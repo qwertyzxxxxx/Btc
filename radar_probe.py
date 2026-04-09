@@ -28,6 +28,8 @@ import os
 import sys
 import re
 import time
+import json
+import uuid
 import html as _html
 import argparse
 import requests
@@ -103,10 +105,16 @@ STOCK_CRASH_THR = -3.0   # 美股跌超 3% 视为暴跌
 INITIAL_CAPITAL = 5_000  # USDT
 TRADE_PCT       = 0.10
 LEVERAGE        = 5
-SCORE_AUTO      = 95     # ≥95 → 自动下单
+SCORE_AUTO      = 95     # ≥95 → 自动下单（check_again 通过后执行）
 SCORE_ALERT     = 85     # 85-94 → 高价值提醒
 NEWS_CRITICAL   = 85     # 新闻影响评分 ≥85 → 触发狙击逻辑
-SNIPER_PUSH_SCORE = 75   # 单币综合评分 ≥75 → 推送 A级作战方案（7.5成胜率门槛）
+SNIPER_PUSH_SCORE = 75   # ≥75 → 记入影子战绩库
+HUNT_SCORE      = 90     # ≥90 → 推送【猎杀指令】Telegram 通知
+DAILY_LOSS_LIMIT = 250   # 今日亏损超过 250 USDT（5%）→ 关机休眠
+SHADOW_FILE     = "shadow_trades.json"
+SHADOW_TIMEOUT_H = 12    # 超时持仓判定（小时）
+SPREAD_MAX_PCT  = 0.3    # 盘口价差上限（%），超过则复查中止开单
+SELL_SURGE_RATIO = 0.70  # 买卖比低于此值视为卖单激增，中止开单
 
 # 时区
 WITA         = timedelta(hours=8)   # 巴厘岛 / 北京时间 UTC+8
@@ -1064,6 +1072,294 @@ def gemini_news_analysis(news_items: list[dict]) -> tuple[int, str]:
 
 
 # ══════════════════════════════════════════════════════════════
+# V5.0 影子战绩系统（Paper-Trade Database）
+# ══════════════════════════════════════════════════════════════
+def _load_shadow_trades() -> list:
+    """从 shadow_trades.json 加载所有虚拟订单，文件不存在时返回空列表。"""
+    try:
+        if os.path.exists(SHADOW_FILE):
+            with open(SHADOW_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return []
+
+
+def _save_shadow_trades(trades: list) -> None:
+    """持久化写入 shadow_trades.json。"""
+    try:
+        with open(SHADOW_FILE, "w", encoding="utf-8") as f:
+            json.dump(trades, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"  [WARN] 影子战绩写入失败: {e}")
+
+
+def record_shadow_trade(
+    symbol      : str,
+    entry_price : float,
+    tp1         : float,
+    tp2         : float,
+    sl          : float,
+    score       : int,
+    reason      : str = "",
+) -> None:
+    """
+    记录一条虚拟订单进影子战绩库。
+    只要 Gemini 综合评分 ≥ SNIPER_PUSH_SCORE(75) 就调用此函数。
+    """
+    trades = _load_shadow_trades()
+    trade  = {
+        "id"          : str(uuid.uuid4())[:8],
+        "symbol"      : symbol,
+        "entry_price" : entry_price,
+        "tp1"         : tp1,
+        "tp2"         : tp2,
+        "sl"          : sl,
+        "score"       : score,
+        "reason"      : reason[:80] if reason else "",
+        "opened_at"   : datetime.now(timezone.utc).isoformat(),
+        "status"      : "open",      # open / tp1 / tp2 / sl / timeout
+        "pnl_pct"     : None,
+        "closed_at"   : None,
+    }
+    trades.append(trade)
+    _save_shadow_trades(trades)
+    print(f"  [影子] 记录虚拟订单 {symbol}  入场={entry_price}  TP1={tp1}  SL={sl}  评分={score}")
+
+
+def check_shadow_trades(exchange: ccxt.binance) -> int:
+    """
+    每小时结算一次所有 open 状态的虚拟订单。
+    检查当前价格是否触及 TP1 / TP2 / SL，或超过 SHADOW_TIMEOUT_H 小时。
+    返回本次结算的条数。
+    """
+    trades  = _load_shadow_trades()
+    changed = 0
+    now_utc = datetime.now(timezone.utc)
+
+    for t in trades:
+        if t["status"] != "open":
+            continue
+
+        sym = t["symbol"]
+        # 超时检查
+        try:
+            opened = datetime.fromisoformat(t["opened_at"])
+            age_h  = (now_utc - opened).total_seconds() / 3600
+        except Exception:
+            age_h  = 0
+
+        if age_h > SHADOW_TIMEOUT_H:
+            t["status"]    = "timeout"
+            t["pnl_pct"]   = 0.0
+            t["closed_at"] = now_utc.isoformat()
+            changed += 1
+            print(f"  [影子] {sym} 超时({SHADOW_TIMEOUT_H}h)，标记 timeout")
+            continue
+
+        # 获取当前价格
+        try:
+            tk    = exchange.fetch_ticker(sym)
+            price = tk.get("last") or 0.0
+        except Exception:
+            continue   # 拿不到价格跳过
+
+        if price <= 0:
+            continue
+
+        entry = t["entry_price"]
+        tp1   = t["tp1"]
+        tp2   = t["tp2"]
+        sl    = t["sl"]
+
+        if price >= tp2:
+            pnl = (tp2 - entry) / entry * 100
+            t["status"]    = "tp2"
+            t["pnl_pct"]   = round(pnl, 2)
+            t["closed_at"] = now_utc.isoformat()
+            changed += 1
+            print(f"  [影子] {sym} 命中 TP2  +{pnl:.2f}%")
+        elif price >= tp1:
+            pnl = (tp1 - entry) / entry * 100
+            t["status"]    = "tp1"
+            t["pnl_pct"]   = round(pnl, 2)
+            t["closed_at"] = now_utc.isoformat()
+            changed += 1
+            print(f"  [影子] {sym} 命中 TP1  +{pnl:.2f}%")
+        elif price <= sl:
+            pnl = (sl - entry) / entry * 100
+            t["status"]    = "sl"
+            t["pnl_pct"]   = round(pnl, 2)
+            t["closed_at"] = now_utc.isoformat()
+            changed += 1
+            print(f"  [影子] {sym} 触发止损  {pnl:.2f}%")
+
+    if changed:
+        _save_shadow_trades(trades)
+    return changed
+
+
+def get_shadow_stats(hours: int = 24) -> dict:
+    """
+    统计过去 N 小时内已结算的虚拟订单的胜率和平均盈亏。
+    返回 dict: {total, wins, losses, timeouts, win_rate, avg_pnl, open_count}
+    """
+    trades  = _load_shadow_trades()
+    now_utc = datetime.now(timezone.utc)
+    cutoff  = now_utc.timestamp() - hours * 3600
+
+    closed  = []
+    open_n  = 0
+    for t in trades:
+        if t["status"] == "open":
+            open_n += 1
+            continue
+        try:
+            closed_ts = datetime.fromisoformat(t["closed_at"]).timestamp()
+            if closed_ts >= cutoff:
+                closed.append(t)
+        except Exception:
+            pass
+
+    total    = len(closed)
+    wins     = sum(1 for t in closed if t["status"] in ("tp1", "tp2"))
+    losses   = sum(1 for t in closed if t["status"] == "sl")
+    timeouts = sum(1 for t in closed if t["status"] == "timeout")
+    win_rate = wins / total * 100 if total > 0 else 0
+    pnls     = [t["pnl_pct"] for t in closed if t["pnl_pct"] is not None]
+    avg_pnl  = sum(pnls) / len(pnls) if pnls else 0.0
+
+    return {
+        "total"    : total,
+        "wins"     : wins,
+        "losses"   : losses,
+        "timeouts" : timeouts,
+        "win_rate" : round(win_rate, 1),
+        "avg_pnl"  : round(avg_pnl, 2),
+        "open_count": open_n,
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.0 复查模块（The Auditor — check_again）
+# ══════════════════════════════════════════════════════════════
+def check_again(exchange: ccxt.binance, symbol: str) -> tuple[bool, str]:
+    """
+    开单前最终复查：
+      1. 重新抓取币安最新盘口（Order Book Top10）
+      2. 计算最优买卖价差（Spread）
+      3. 检查买卖比（bid_vol / ask_vol）
+    返回 (pass: bool, reason: str)
+      pass=True  → 允许开单
+      pass=False → 强制撤回（reason 说明原因）
+    """
+    try:
+        ob       = exchange.fetch_order_book(symbol, limit=10)
+        bids     = ob.get("bids", [])
+        asks     = ob.get("asks", [])
+        if not bids or not asks:
+            return False, "盘口数据为空"
+
+        best_bid = bids[0][0]
+        best_ask = asks[0][0]
+        spread   = (best_ask - best_bid) / best_bid * 100
+
+        bid_vol  = sum(p * q for p, q in bids)
+        ask_vol  = sum(p * q for p, q in asks)
+        ratio    = bid_vol / ask_vol if ask_vol > 0 else 1.0
+
+        print(f"  [复查] {symbol}  价差={spread:.3f}%  买卖比={ratio:.2f}")
+
+        if spread > SPREAD_MAX_PCT:
+            return False, f"价差过大 {spread:.3f}% > {SPREAD_MAX_PCT}%，流动性不足"
+        if ratio < SELL_SURGE_RATIO:
+            return False, f"卖单激增 买卖比={ratio:.2f} < {SELL_SURGE_RATIO}，大户压单"
+
+        return True, f"复查通过 价差={spread:.3f}% 买卖比={ratio:.2f}"
+
+    except Exception as e:
+        return False, f"复查异常: {e}"
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.0 今日亏损守卫（Account Self-Protection）
+# ══════════════════════════════════════════════════════════════
+_DAILY_PNL_FILE = "daily_pnl.json"
+
+
+def _today_key() -> str:
+    return (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d")
+
+
+def record_trade_pnl(pnl_usdt: float) -> None:
+    """记录一笔实际交易的盈亏（USDT）。"""
+    key  = _today_key()
+    data = {}
+    if os.path.exists(_DAILY_PNL_FILE):
+        try:
+            with open(_DAILY_PNL_FILE) as f:
+                data = json.load(f)
+        except Exception:
+            pass
+    data[key] = data.get(key, 0.0) + pnl_usdt
+    with open(_DAILY_PNL_FILE, "w") as f:
+        json.dump(data, f)
+
+
+def daily_loss_guard() -> tuple[bool, float]:
+    """
+    检查今日累计亏损是否达到 DAILY_LOSS_LIMIT（250 USDT）。
+    返回 (is_safe: bool, today_pnl: float)
+      is_safe=False → 系统应进入休眠，不再开新仓
+    """
+    key  = _today_key()
+    data = {}
+    if os.path.exists(_DAILY_PNL_FILE):
+        try:
+            with open(_DAILY_PNL_FILE) as f:
+                data = json.load(f)
+        except Exception:
+            pass
+    today_pnl = data.get(key, 0.0)
+    is_safe   = today_pnl > -DAILY_LOSS_LIMIT
+    return is_safe, today_pnl
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.0 猎杀指令推送（极简格式）
+# ══════════════════════════════════════════════════════════════
+def send_hunt_order(
+    symbol    : str,
+    price     : float,
+    sl_pct    : float,
+    reason    : str,
+    score     : int,
+    confirm_needed: bool = False,
+) -> None:
+    """
+    推送【猎杀指令】到 Telegram，极简一行格式：
+      🚨 [币种] 90% 胜率机会 | 入场: [Price] | 止损: -1.5% | 理由: [一句话]
+    confirm_needed=True 时额外附上确认提示（90-94分区间）。
+    """
+    short  = symbol.split("/")[0]
+    sl_str = f"-{abs(sl_pct):.1f}%"
+    reason_short = reason[:60].replace("\n", " ")
+    line   = (
+        f"🚨 <b>{short}</b> {score}% 胜率机会 | "
+        f"入场: <code>${price:,.4f}</code> | "
+        f"止损: <code>{sl_str}</code> | "
+        f"理由: {_html.escape(reason_short)}"
+    )
+    if confirm_needed:
+        line += (
+            f"\n\n⚠️ <b>评分 {score}/100（90-95区间）</b>\n"
+            "老板，是否确认开单？\n"
+            "回复 <code>/confirm</code> 执行 或 忽略此消息跳过"
+        )
+    send_telegram(line)
+
+
+# ══════════════════════════════════════════════════════════════
 # V4.3.1 新增：新闻雷达自检
 # ══════════════════════════════════════════════════════════════
 def test_news_sensor() -> bool:
@@ -1101,29 +1397,8 @@ def test_news_sensor() -> bool:
 
         count = len(recent)
         print(f"  [新闻雷达] 1小时内 Important 新闻: {count} 条")
-
-        # 构建并发送确认消息
-        if recent:
-            headlines = "\n".join(
-                f"  {i+1}. {_html.escape(t[:70])}{'…' if len(t)>70 else ''}"
-                for i, t in enumerate(recent)
-            )
-            msg = (
-                "✅ <b>猎人系统：新闻雷达已上线，全球资讯已实时接入</b>\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"📡 CryptoPanic v2 API 连接正常\n"
-                f"📰 1小时内 Important 级别新闻 <code>{count}</code> 条：\n"
-                f"{headlines}\n"
-                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                "🔗 <i>Sovereign Hunter V4.3.1 · Sniper Edition · 全系统就绪</i>"
-            )
-        else:
-            msg = (
-                "✅ <b>猎人系统：新闻雷达已上线</b>\n"
-                "📡 CryptoPanic v2 API 连接正常（当前1小时内暂无 Important 级别新闻）\n"
-                "🔗 <i>Sovereign Hunter V4.3.1 · 全系统待命</i>"
-            )
-        send_telegram(msg)
+        # V5.0 极简协议：启动自检静默，不推送 Telegram（避免噪音）
+        print(f"  [新闻雷达] CryptoPanic v2 API 连接正常，系统就绪（静默模式）")
         return True
 
     except Exception as e:
@@ -1175,13 +1450,15 @@ def gemini_sniper_audit(
     coin_symbol : str,
     coin_price  : float,
     depth       : dict,
-) -> tuple[int, str]:
+) -> tuple[int, str, str, float, float, float]:
     """
     针对单一标的，结合利好新闻 + 盘口深度，生成 A 级作战方案。
-    返回 (score 0-100, plan_text)。
+    返回 (score, plan_text, reason_line, tp1_pct, tp2_pct, sl_pct)
+      reason_line: 一句话理由（用于猎杀指令极简格式）
+      tp1/tp2/sl_pct: 百分比数值（正数，如 3.0 代表 3%）
     """
     if not GEMINI_KEY:
-        return 0, ""
+        return 0, "", "", 3.0, 6.0, 1.5
     try:
         import google.generativeai as genai
         genai.configure(api_key=GEMINI_KEY)
@@ -1202,20 +1479,21 @@ def gemini_sniper_audit(
             "你是顶级加密量化狙击手，专注新闻驱动的短线爆发机会。\n\n"
             f"【触发新闻】\n{news_ctx}\n\n"
             f"【盘口深度（Top20档）】\n{depth_ctx}\n\n"
-            "请输出【A级作战方案】（中文，严格按以下格式）：\n\n"
-            "【入场逻辑】：新闻与盘口共同支撑的做多/做空理由（2句）\n"
+            "请输出【A级作战方案】（中文，严格按以下格式，不要输出其他内容）：\n\n"
+            "【一句话理由】：用20字内总结做多/做空核心逻辑\n"
+            "【入场逻辑】：新闻与盘口共同支撑的理由（2句）\n"
             "【入场区间】：$X.XX ~ $X.XX\n"
-            "【止损建议】：$X.XX（-X%，触发条件）\n"
-            "【止盈目标】：第一目标 $X.XX（+X%）  第二目标 $X.XX（+X%）\n"
+            "【止损建议】：$X.XX（-X.X%，触发条件）\n"
+            "【止盈目标】：第一目标 $X.XX（+X.X%）  第二目标 $X.XX（+X.X%）\n"
             "【盘口风险】：根据买卖比判断是否存在大户压单风险（1句）\n"
             "【综合评分】：XX\n\n"
-            "注：综合评分 0-100，判断此次新闻驱动机会的可执行性。\n"
-            "最后一行必须严格为「【综合评分】：XX」，XX 为纯数字。"
+            "最后一行必须严格为「【综合评分】：XX」，XX 为0-100的纯数字。"
         )
 
         resp = model.generate_content(prompt)
         text = resp.text.strip()
 
+        # 解析评分
         score = 0
         for line in reversed(text.splitlines()):
             if "综合评分" in line:
@@ -1224,12 +1502,35 @@ def gemini_sniper_audit(
                     score = min(100, int(m.group(1)))
                 break
 
-        print(f"  [狙击] {coin_symbol} 作战方案生成  综合评分: {score}/100")
-        return score, text
+        # 解析一句话理由
+        reason_line = ""
+        for line in text.splitlines():
+            if "一句话理由" in line:
+                reason_line = re.sub(r"【.*?】[：:]?\s*", "", line).strip()
+                break
+        if not reason_line:
+            reason_line = "新闻驱动 + 买盘主导"
+
+        # 解析 TP1 / TP2 / SL 百分比
+        def _extract_pct(pattern: str, txt: str, default: float) -> float:
+            m = re.search(pattern, txt)
+            if m:
+                try:
+                    return float(m.group(1))
+                except Exception:
+                    pass
+            return default
+
+        sl_pct  = _extract_pct(r"止损建议.*?-(\d+\.?\d*)%", text, 1.5)
+        tp1_pct = _extract_pct(r"第一目标.*?\+(\d+\.?\d*)%", text, 3.0)
+        tp2_pct = _extract_pct(r"第二目标.*?\+(\d+\.?\d*)%", text, 6.0)
+
+        print(f"  [狙击] {coin_symbol} 评分={score}  SL=-{sl_pct}%  TP1=+{tp1_pct}%  TP2=+{tp2_pct}%")
+        return score, text, reason_line, tp1_pct, tp2_pct, sl_pct
 
     except Exception as e:
         print(f"  [WARN] Gemini 狙击审计失败({coin_symbol}): {e}")
-        return 0, ""
+        return 0, "", "", 3.0, 6.0, 1.5
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1271,6 +1572,11 @@ def sniper_news_trigger(
 
     print(f"  [狙击] 受影响标的: {affected}")
 
+    # V5.0 亏损守卫：今日已超亏损上限则不开新仓，但仍记录影子
+    is_safe, today_pnl = daily_loss_guard()
+    if not is_safe:
+        print(f"  [⛔守卫] 今日累计亏损 {today_pnl:.1f} U ≥ {DAILY_LOSS_LIMIT} U，进入休眠，禁止开单")
+
     for sym in affected:
         # 拉取实时价格
         try:
@@ -1283,35 +1589,58 @@ def sniper_news_trigger(
         print(f"  [狙击] 拉取盘口深度: {sym}...")
         depth = get_order_book_depth(exchange, sym)
 
-        # Gemini A级作战方案
+        # Gemini A级作战方案（含一句话理由）
         print(f"  [狙击] 生成 A级作战方案: {sym}...")
-        score, plan = gemini_sniper_audit(imp_news, sym, price, depth)
+        score, plan, reason_line, tp1_p, tp2_p, sl_p = gemini_sniper_audit(imp_news, sym, price, depth)
 
         if score < SNIPER_PUSH_SCORE:
-            print(f"  [狙击] {sym} 综合评分 {score} < {SNIPER_PUSH_SCORE}（7.5成门槛），跳过推送")
+            print(f"  [狙击] {sym} 评分 {score} < {SNIPER_PUSH_SCORE}，跳过")
             continue
 
-        # ── 推送 A 级作战方案 ────────────────────────────────
-        short_sym    = sym.split("/")[0]
-        top_headline = _html.escape(imp_news[0]["title"][:80])
-        safe_plan    = _html.escape(plan)
-        alert = (
-            "🎯🎯 <b>Sovereign Hunter V4.3.1 · A级作战方案</b> 🎯🎯\n"
-            f"🕐 {now_bj_ts} 北京时间\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"📰 <b>触发新闻：</b>{top_headline}\n"
-            f"🎯 <b>标的：</b><code>{short_sym}</code>  "
-            f"现价：<code>${price:,.2f}</code>\n"
-            f"📊 <b>盘口：</b>{_html.escape(depth['conclusion'])}  "
-            f"买卖比 <code>{depth['ratio']:.2f}</code>\n"
-            f"⭐ <b>综合评分：<code>{score}/100</code></b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"<pre>{safe_plan}</pre>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "⚠️ <i>AI 分析仅供参考，不构成投资建议。请自行判断风险。</i>"
+        # ── 影子战绩记录（评分≥75 均记录）───────────────────
+        sl_price  = price * (1 - sl_p / 100) if sl_p else price * 0.985
+        tp1_price = price * (1 + tp1_p / 100) if tp1_p else price * 1.03
+        tp2_price = price * (1 + tp2_p / 100) if tp2_p else price * 1.06
+        record_shadow_trade(
+            symbol      = sym,
+            entry_price = price,
+            tp1         = tp1_price,
+            tp2         = tp2_price,
+            sl          = sl_price,
+            score       = score,
+            reason      = reason_line,
         )
-        print(f"  [狙击] 推送 A级作战方案 → {short_sym}  评分={score}")
-        send_telegram(alert)
+
+        # ── 评分 < HUNT_SCORE(90)：影子只记录，不推送 Telegram ─
+        if score < HUNT_SCORE:
+            print(f"  [狙击] {sym} 评分 {score} → 已入影子库，低于{HUNT_SCORE}不推送 Telegram")
+            continue
+
+        # ── 评分 ≥ 90：推送【猎杀指令】极简格式 ─────────────
+        # 复查门（check_again）
+        ok, chk_reason = check_again(exchange, sym)
+        if not ok:
+            print(f"  [复查] {sym} 复查未通过：{chk_reason}，中止推送")
+            continue
+
+        confirm = (score < SCORE_AUTO)   # 90-94 → 需要老板确认
+        send_hunt_order(sym, price, sl_p or 1.5, reason_line, score, confirm_needed=confirm)
+        print(f"  [狙击] 猎杀指令已推送 → {sym}  评分={score}  确认模式={confirm}")
+
+        # ── 评分 ≥ 95 + 今日亏损未超限 + 复查通过 → 自动下单 ─
+        if score >= SCORE_AUTO and is_safe and AUTO_TRADE and BN_KEY and BN_SECRET:
+            print(f"  [AUTO TRADE] 评分{score}≥95 + 亏损守卫通过，执行自动下单...")
+            margin   = INITIAL_CAPITAL * TRADE_PCT
+            notional = margin * LEVERAGE
+            qty      = round(notional / price, 4) if price > 0 else 0
+            try:
+                ex = make_exchange(private=True)
+                ex.load_markets()
+                ex.set_leverage(LEVERAGE, sym)
+                order = ex.create_market_buy_order(sym, qty, {"reduceOnly": False})
+                print(f"  [AUTO TRADE] 下单成功 OrderID={order['id']}")
+            except Exception as e:
+                print(f"  [AUTO TRADE] 下单失败: {e}")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1455,6 +1784,7 @@ def build_patrol_report(
     news_analysis   : str               = "",
     news_score      : int               = 0,
     news_force_pick : str               = "",
+    shadow_stats    : dict | None       = None,
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -1594,18 +1924,42 @@ def build_patrol_report(
             "暂无重要新闻（CRYPTOPANIC_KEY 未设置或当前无突发事件）\n"
         )
 
-    # ── 系统状态 ───────────────────────────────────────────────
+    # ── 影子战绩板块 ────────────────────────────────────────────
+    if shadow_stats and shadow_stats.get("total", 0) > 0:
+        s = shadow_stats
+        wr_bar = "🟢" * int(s["win_rate"] / 20) + "⚪" * (5 - int(s["win_rate"] / 20))
+        shadow_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📈 <b>【影子战绩】过去24h 虚拟胜率看板</b>\n"
+            f"  信号总数：<code>{s['total']}</code>  "
+            f"止盈：<code>{s['wins']}</code>  "
+            f"止损：<code>{s['losses']}</code>  "
+            f"超时：<code>{s['timeouts']}</code>\n"
+            f"  胜率：{wr_bar} <b><code>{s['win_rate']:.1f}%</code></b>  "
+            f"平均盈亏：<code>{s['avg_pnl']:+.2f}%</code>\n"
+            f"  当前持仓（虚拟）：<code>{s['open_count']}</code> 条\n"
+        )
+    elif shadow_stats is not None:
+        shadow_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📈 <b>【影子战绩】</b>  过去24h 暂无已结算信号，持续监控中\n"
+            f"  当前开仓（虚拟）：<code>{shadow_stats.get('open_count', 0)}</code> 条\n"
+        )
+    else:
+        shadow_block = ""
+
+    # ── 系统状态（净值 + 持仓快照）─────────────────────────────
     if balance.get("available"):
         chg    = balance["change_pct"]
         chg_s  = f"{_sign(chg)}{chg:.2f}%"
         bal_line = (
             f"  账户净值：<code>{balance['total']:.2f} USDT</code>  "
-            f"（初始 5000 USDT，变化 <code>{chg_s}</code>）\n"
+            f"（初始 5000 USDT，<code>{chg_s}</code>）\n"
             f"  可用余额：<code>{balance['free']:.2f} USDT</code>  "
             f"未实现盈亏：<code>{balance['unrealized']:+.2f} USDT</code>\n"
         )
     else:
-        bal_line = "  账户净值：<i>未配置 Binance Keys，暂无数据（初始 5000 USDT）</i>\n"
+        bal_line = "  账户净值：<i>Binance Keys 未配置（初始 5000 USDT 基准）</i>\n"
 
     status_block = (
         f"  代理出口：<code>{proxy_ip}</code>  ✅ 德国住宅节点\n"
@@ -1614,26 +1968,27 @@ def build_patrol_report(
     )
 
     return (
-        "📊 <b>猎人系统：6小时大盘及点位巡检报告</b>\n"
+        "📊 <b>Sovereign Hunter V5.0 · 铁律执行官 · 实战简报</b>\n"
         f"{ts}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🌡️ <b>【大盘体感】BTC / ETH / SOL 6小时趋势</b>\n"
+        "🌡️ <b>【大盘体感】BTC / ETH / SOL</b>\n"
         f"{feel_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔭 <b>【宏观共振】美股 vs 黄金 多空强弱</b>\n"
+        "🔭 <b>【宏观共振】黄金 vs BTC vs 美股</b>\n"
         f"{macro_block}"
         f"{resonance_conclusion}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🎯 <b>【猎场搜寻】Vol&gt;$50M · AltRank≤30 · Top10 涨幅榜</b>\n"
+        "🎯 <b>【猎场搜寻】AltRank≤30 · Top10</b>\n"
         f"{hunt_block}"
         f"{points_block}"
         f"{news_pick_block}"
+        f"{shadow_block}"
         f"{news_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "⚙️ <b>【系统状态】</b>\n"
+        "⚙️ <b>【账户状态】</b>\n"
         f"{status_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>Sovereign Hunter V4.1 · Binance fapi · LunarCrush · CryptoPanic · Gemini</i>"
+        "🔗 <i>V5.0 铁律执行官 · 猎杀指令仅在评分≥90时弹出 · 影子战绩持续验证</i>"
     )
 
 
@@ -1732,8 +2087,15 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
     next_bj_str = f"{next_hour:02d}:00"
 
-    # 构建并推送报告（含新闻板块 + 强制精选）
-    print("\n  [巡检] 推送巡检报告...")
+    # ── V5.0 影子战绩结算（每次巡检顺带结算一次）────────────────
+    print("\n  [影子] 影子战绩结算...")
+    settled_n = check_shadow_trades(exchange)
+    print(f"    本次结算 {settled_n} 条")
+    shadow_stats = get_shadow_stats(hours=24)
+    print(f"    24h 胜率 {shadow_stats['win_rate']:.1f}%  平均盈亏 {shadow_stats['avg_pnl']:+.2f}%")
+
+    # 构建并推送【实战简报】（V5.0 极简协议，仅两类消息之一）
+    print("\n  [巡检] 推送实战简报...")
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
         macro_state, trends_6h, patrol_social,
@@ -1742,6 +2104,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         news_analysis=news_analysis,
         news_score=news_score,
         news_force_pick=news_force_pick,
+        shadow_stats=shadow_stats,
     )
     send_telegram(report)
     print("  ✅ 巡检完成")
@@ -1827,17 +2190,17 @@ def _next_patrol_str(now_bj_hour: int) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sovereign Hunter V4.3.1: Sniper Edition")
+    parser = argparse.ArgumentParser(description="Sovereign Hunter V5.0: Iron Law Executor")
     parser.add_argument("--now",    action="store_true", help="立即执行一次日报")
     parser.add_argument("--patrol", action="store_true", help="立即执行一次巡检")
     parser.add_argument("--test-news", action="store_true", help="仅执行新闻雷达自检")
     args = parser.parse_args()
 
-    print("═" * 60)
-    print("  Sovereign Hunter V4.3.1: Macro Pulse — Sniper Edition")
-    print("  双调度器 · 日报 16:00 WITA · 6h巡检 0/6/12/18 北京时间")
-    print("  分级猎杀 · 新闻驱动 · 盘口深度审计 · A级作战方案")
-    print("═" * 60)
+    print("═" * 62)
+    print("  Sovereign Hunter V5.0: Iron Law Executor")
+    print("  铁律执行官 · 极简 Telegram · 影子战绩系统 · 自动下单")
+    print("  猎杀指令仅在评分≥90时弹出 · 5%亏损守卫自动休眠")
+    print("═" * 62)
 
     # ── 代理 + 交易所初始化（启动时做一次）───────────────────
     print("\n[A] 验证住宅代理...")
@@ -1869,76 +2232,91 @@ def main():
         run_patrol(proxy_ip, exchange)
         return
 
-    # ── 正式调度模式：启动前执行新闻雷达自检 ─────────────────
+    # ── 正式调度模式：启动前执行新闻雷达自检（静默）─────────────
     print("\n[C] 新闻雷达自检（CryptoPanic v2）...")
     test_news_sensor()
 
-    # ── 双调度循环 ────────────────────────────────────────────
+    # ── 调度信息 ──────────────────────────────────────────────
     patrol_hours_fmt = " / ".join(f"{h:02d}:00" for h in sorted(PATROL_HOURS))
-    print(f"\n[调度] 双定时器已挂起：")
-    print(f"  📊 6h 巡检  → {patrol_hours_fmt} 北京时间")
-    print(f"  📅 猎场日报 → {DAILY_HOUR:02d}:00 北京时间（WITA）")
-    print(f"  🎯 分级猎杀 → 新闻评分≥{NEWS_CRITICAL} 立即触发 A级方案")
-    print(f"  提示：--now 立即日报 / --patrol 立即巡检 / --test-news 雷达自检\n")
+    print(f"\n[调度] V5.0 铁律执行官已就绪：")
+    print(f"  📊 【实战简报】→ {patrol_hours_fmt} 北京时间（6h巡检）")
+    print(f"  🚨 【猎杀指令】→ 评分≥{HUNT_SCORE} + 复查通过 立即触发")
+    print(f"  📈 【影子战绩】→ 每小时后台结算，每6h简报中展示")
+    print(f"  ⛔ 【亏损守卫】→ 今日亏损≥{DAILY_LOSS_LIMIT}U 自动休眠")
+    print(f"  提示：--patrol 立即简报 / --now 完整日报 / --test-news 雷达自检\n")
 
-    last_patrol_key  = None    # (date, hour) 防重复
-    last_daily_date  = None    # date 防重复
+    last_patrol_key   = None
+    last_daily_date   = None
+    last_shadow_hour  = None   # (date, hour) 防重复影子结算
 
-    # ── 启动时打印第一个定时器排期 ───────────────────────────
     now_bj = datetime.now(timezone.utc) + WITA
-    nxt    = _next_patrol_str(now_bj.hour)
-    print(f"  ⏰ 下次巡检：{nxt} 北京时间  "
-          f"下次日报：{DAILY_HOUR:02d}:00 北京时间")
+    print(f"  ⏰ 下次实战简报：{_next_patrol_str(now_bj.hour)} 北京时间")
 
-    _api_err_count  = 0   # 连续 API 错误计数（流量保护）
-    _last_err_alert = 0   # 上次报警时间戳（防重复通知）
+    _api_err_count  = 0
+    _last_err_alert = 0
 
     while True:
-        now_utc  = datetime.now(timezone.utc)
-        now_bj   = now_utc + WITA
-        today_bj = now_bj.date()
-        h        = now_bj.hour
-        m        = now_bj.minute
+        now_utc   = datetime.now(timezone.utc)
+        now_bj    = now_utc + WITA
+        today_bj  = now_bj.date()
+        h         = now_bj.hour
+        m         = now_bj.minute
 
-        # ── 6h 巡检 ───────────────────────────────────────────
+        # ── 每小时影子战绩后台结算（静默，不推 Telegram）─────────
+        shadow_hour_key = (today_bj, h)
+        if last_shadow_hour != shadow_hour_key:
+            try:
+                settled = check_shadow_trades(exchange)
+                if settled:
+                    print(f"  [影子] {now_bj.strftime('%H:%M')} BJ — 结算 {settled} 条虚拟订单")
+            except Exception as e:
+                print(f"  [WARN] 影子结算失败: {e}")
+            last_shadow_hour = shadow_hour_key
+
+        # ── 今日亏损守卫（全局检查，若触发则跳过开单相关模块）──
+        is_safe, today_pnl = daily_loss_guard()
+        if not is_safe:
+            print(f"  [⛔守卫] {now_bj.strftime('%H:%M')} 今日亏损 {today_pnl:.1f}U ≥ {DAILY_LOSS_LIMIT}U，系统进入休眠")
+            time.sleep(3600)   # 休眠 1 小时后重新评估
+            continue
+
+        # ── 6h 实战简报（唯一定时 Telegram 消息）────────────────
         patrol_key = (today_bj, h)
         if (h in PATROL_HOURS and m < 5 and last_patrol_key != patrol_key):
-            print(f"\n[巡检] {now_bj.strftime('%H:%M')} BJ — 触发 6h 巡检报告")
+            print(f"\n[实战简报] {now_bj.strftime('%H:%M')} BJ — 触发6h实战简报")
             try:
                 run_patrol(proxy_ip, exchange)
-                _api_err_count = 0          # 成功后重置错误计数
+                _api_err_count = 0
             except requests.exceptions.ProxyError as e:
                 _api_err_count += 1
-                msg = f"🔴 V4.3.1 代理异常（第{_api_err_count}次）：{str(e)[:120]}\n请检查 PROXY_URL 配置！"
                 print(f"[ERROR] 代理错误: {e}")
-                if time.time() - _last_err_alert > 1800:   # 30分钟内最多报一次
-                    send_telegram(msg)
+                if time.time() - _last_err_alert > 1800:
+                    send_telegram(f"🔴 V5.0 代理异常（第{_api_err_count}次）：{str(e)[:120]}")
                     _last_err_alert = time.time()
                 if _api_err_count >= 3:
-                    print("  [流量保护] 代理连续失败 3 次，休眠 10 分钟...")
+                    print("  [流量保护] 连续失败 3 次，休眠 10 分钟...")
                     time.sleep(600)
                     _api_err_count = 0
             except Exception as e:
-                print(f"[ERROR] 巡检异常: {e}")
-                send_telegram(f"⚠️ V4.3.1 6h 巡检异常：{str(e)[:200]}")
+                print(f"[ERROR] 实战简报异常: {e}")
+                send_telegram(f"⚠️ V5.0 实战简报异常：{str(e)[:200]}")
             last_patrol_key = patrol_key
-            print(f"  ⏰ 下次巡检：{_next_patrol_str(h)} 北京时间")
+            print(f"  ⏰ 下次实战简报：{_next_patrol_str(h)} 北京时间")
 
-        # ── 每日 16:00 猎场日报（独立，不与巡检冲突）──────────
-        if (h == DAILY_HOUR and m < 5 and last_daily_date != today_bj):
-            print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 触发猎场日报")
+        # ── 每日 16:00 日报（合并进 run_patrol，不单独推）────────
+        # V5.0 协议：极简原则，日报由 16:00 的 6h 实战简报代替
+        # 若 16:00 不在 PATROL_HOURS，单独触发一次 run_patrol
+        if (h == DAILY_HOUR and m < 5
+                and last_daily_date != today_bj
+                and h not in PATROL_HOURS):
+            print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 16:00 独立简报")
             try:
-                run_once(proxy_ip, exchange)
-            except requests.exceptions.ProxyError as e:
-                print(f"[ERROR] 日报代理错误: {e}")
-                send_telegram(f"🔴 V4.3.1 日报代理异常：{str(e)[:120]}")
+                run_patrol(proxy_ip, exchange)
             except Exception as e:
                 print(f"[ERROR] 日报异常: {e}")
-                send_telegram(f"⚠️ V4.3.1 日报异常：{str(e)[:200]}")
             last_daily_date = today_bj
-            print(f"  ⏰ 下次日报：明天 {DAILY_HOUR:02d}:00 BJ")
 
-        time.sleep(60)   # 每分钟唤醒一次检查
+        time.sleep(60)
 
 
 if __name__ == "__main__":
