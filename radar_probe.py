@@ -884,99 +884,120 @@ def _parse_rss_items(xml_bytes: bytes, source: str) -> list[dict]:
 
 def get_news_intel() -> list[dict]:
     """
-    三层新闻情报抓取策略（全部走 PROXY_URL，防 IP 污染）：
-      层1：CryptoPanic API（需 CRYPTOPANIC_KEY 且已激活）
-      层2：CryptoPanic RSS（公开免费，无需 Key）
-      层3：CoinDesk + CoinTelegraph RSS（行业权威 RSS）
-    返回去重后最多 10 条，按热度/顺序排列。
+    双层新闻情报抓取策略（全部走 PROXY_URL，防 IP 污染）：
+      层1：CryptoPanic Growth API v2（/api/growth/v2/posts/）
+            - filter=important → 重要新闻
+            - filter=hot       → 1小时热榜
+      层2：CoinDesk + CoinTelegraph RSS（API Key 不可用时兜底）
+    返回去重后最多 10 条，important 优先，再按 panic_score 排序。
     """
-    items   : dict[str, dict] = {}
-    api_ok  = False
+    items  : dict[str, dict] = {}
+    api_ok = False
+    BASE   = "https://cryptopanic.com/api/growth/v2/posts/"
 
-    # ══ 层1：CryptoPanic API ═══════════════════════════════════
+    def _parse_v2_post(p: dict, is_imp_filter: bool) -> dict:
+        vt        = p.get("votes") or {}
+        imp_votes = vt.get("important", 0)
+        pos_votes = vt.get("positive",  0)
+        panic     = p.get("panic_score", 0)
+        is_imp    = is_imp_filter or imp_votes >= 2 or panic >= 30
+        return {
+            "id":           str(p["id"]),
+            "title":        p.get("title", ""),
+            "url":          p.get("original_url") or p.get("url", ""),
+            "currencies":   [c["code"] for c in p.get("instruments", [])],
+            "votes":        imp_votes + pos_votes,
+            "panic_score":  panic,
+            "published_at": p.get("published_at", ""),
+            "is_important": is_imp,
+            "source":       "CryptoPanic",
+        }
+
+    # ══ 层1：CryptoPanic Growth API v2 ════════════════════════
     if CRYPTOPANIC_KEY:
-        for endpoint in [
-            "https://cryptopanic.com/api/v1/posts/",
-            "https://cryptopanic.com/api/pro/v1/posts/",
-        ]:
+        now_utc = datetime.now(timezone.utc)
+
+        # ① filter=important（无时间限制，权威重要新闻）
+        try:
+            r = requests.get(BASE, params={
+                "auth_token": CRYPTOPANIC_KEY,
+                "public":     "true",
+                "kind":       "news",
+                "filter":     "important",
+            }, proxies=PROXIES, timeout=15)
+            if r.status_code == 200:
+                for p in r.json().get("results", [])[:10]:
+                    d = _parse_v2_post(p, True)
+                    items[d["id"]] = d
+                print(f"  [新闻] CryptoPanic v2 important  {len(items)} 条")
+                api_ok = True
+            else:
+                print(f"  [WARN] CryptoPanic v2 important 返回 {r.status_code}")
+        except Exception as e:
+            print(f"  [WARN] CryptoPanic v2 important 失败: {e}")
+
+        # ② filter=hot（1 小时内热榜 Top5）
+        try:
+            r = requests.get(BASE, params={
+                "auth_token": CRYPTOPANIC_KEY,
+                "public":     "true",
+                "kind":       "news",
+                "filter":     "hot",
+            }, proxies=PROXIES, timeout=15)
+            if r.status_code == 200:
+                added = 0
+                for p in r.json().get("results", []):
+                    try:
+                        pub   = datetime.fromisoformat(
+                                    p["published_at"].replace("Z", "+00:00"))
+                        age_h = (now_utc - pub).total_seconds() / 3600
+                    except Exception:
+                        age_h = 0
+                    if age_h > 1:
+                        continue
+                    d = _parse_v2_post(p, False)
+                    if d["id"] not in items:
+                        items[d["id"]] = d
+                        added += 1
+                    if added >= 5:
+                        break
+                print(f"  [新闻] CryptoPanic v2 hot(1h)  +{added} 条")
+                api_ok = True
+            else:
+                print(f"  [WARN] CryptoPanic v2 hot 返回 {r.status_code}")
+        except Exception as e:
+            print(f"  [WARN] CryptoPanic v2 hot 失败: {e}")
+
+    # ══ 层2：行业权威 RSS 兜底 ════════════════════════════════
+    if not api_ok or len(items) < 5:
+        rss_sources = [
+            ("CoinDesk",      "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+            ("CoinTelegraph", "https://cointelegraph.com/rss"),
+        ]
+        for name, url in rss_sources:
+            if len(items) >= 10:
+                break
             try:
-                r = requests.get(endpoint, params={
-                    "auth_token": CRYPTOPANIC_KEY,
-                    "public":     "true",
-                    "kind":       "news",
-                }, proxies=PROXIES, timeout=15)
-                if r.status_code == 200 and "results" in r.text:
-                    data = r.json()
-                    now_utc = datetime.now(timezone.utc)
-                    for p in data.get("results", [])[:15]:
-                        # 判断是否重要：official votes positive > 3 或 is_important 字段
-                        votes  = (p.get("votes") or {}).get("positive", 0)
-                        imp    = p.get("is_important", False) or votes >= 3
-                        # 仅保留 1 小时内 + important
-                        try:
-                            pub   = datetime.fromisoformat(
-                                        p["published_at"].replace("Z", "+00:00"))
-                            age_h = (now_utc - pub).total_seconds() / 3600
-                        except Exception:
-                            age_h = 0
-                        if age_h > 2 and not imp:
-                            continue
-                        pid = str(p["id"])
-                        items[pid] = {
-                            "id":           pid,
-                            "title":        p.get("title", ""),
-                            "url":          p.get("url", ""),
-                            "currencies":   [c["code"] for c in p.get("currencies", [])],
-                            "votes":        votes,
-                            "published_at": p.get("published_at", ""),
-                            "is_important": imp,
-                            "source":       "CryptoPanic",
-                        }
-                    api_ok = True
-                    print(f"  [新闻] CryptoPanic API OK ({endpoint.split('/')[5]})")
-                    break
+                r = requests.get(url, proxies=PROXIES, timeout=15,
+                                 headers={"User-Agent": "Mozilla/5.0"})
+                if r.status_code == 200:
+                    parsed = _parse_rss_items(r.content, name)
+                    before = len(items)
+                    for n in parsed:
+                        if n["id"] not in items:
+                            items[n["id"]] = n
+                    print(f"  [新闻] {name} RSS  +{len(items)-before} 条")
+                else:
+                    print(f"  [WARN] {name} RSS 返回 {r.status_code}")
             except Exception as e:
-                print(f"  [WARN] CryptoPanic API 失败({endpoint.split('/')[5]}): {e}")
+                print(f"  [WARN] {name} RSS 失败: {e}")
 
-    # ══ 层2：CryptoPanic RSS（API 失败时启用）══════════════════
-    if not api_ok:
-        try:
-            rss_url = "https://cryptopanic.com/news/rss/"
-            r = requests.get(rss_url, proxies=PROXIES, timeout=15,
-                             headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code == 200:
-                for n in _parse_rss_items(r.content, "CryptoPanic-RSS"):
-                    n["is_important"] = True   # RSS 本身已是精选
-                    items[n["id"]] = n
-                print(f"  [新闻] CryptoPanic RSS OK  {len(items)} 条")
-            else:
-                print(f"  [WARN] CryptoPanic RSS 返回 {r.status_code}")
-        except Exception as e:
-            print(f"  [WARN] CryptoPanic RSS 失败: {e}")
-
-    # ══ 层3：行业权威 RSS 补充（始终抓取以增加覆盖度）══════════
-    rss_sources = [
-        ("CoinDesk",       "https://www.coindesk.com/arc/outboundfeeds/rss/"),
-        ("CoinTelegraph",  "https://cointelegraph.com/rss"),
-    ]
-    for name, url in rss_sources:
-        if len(items) >= 10:
-            break
-        try:
-            r = requests.get(url, proxies=PROXIES, timeout=15,
-                             headers={"User-Agent": "Mozilla/5.0"})
-            if r.status_code == 200:
-                parsed = _parse_rss_items(r.content, name)
-                for n in parsed:
-                    if n["id"] not in items:
-                        items[n["id"]] = n
-                print(f"  [新闻] {name} RSS OK  +{len(parsed)} 条")
-            else:
-                print(f"  [WARN] {name} RSS 返回 {r.status_code}")
-        except Exception as e:
-            print(f"  [WARN] {name} RSS 失败: {e}")
-
-    result  = sorted(items.values(), key=lambda x: x["votes"], reverse=True)[:10]
+    # 排序：重要 > panic_score > votes
+    result = sorted(
+        items.values(),
+        key=lambda x: (x["is_important"], x.get("panic_score", 0), x["votes"]),
+        reverse=True,
+    )[:10]
     imp_cnt = sum(1 for n in result if n["is_important"])
     print(f"  [新闻] 共获取 {len(result)} 条情报（重要标记:{imp_cnt}）")
     return result
