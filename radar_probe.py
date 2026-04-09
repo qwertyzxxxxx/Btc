@@ -141,12 +141,19 @@ def build_message(
     gainers: list[dict],
     losers : list[dict],
 ) -> str:
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    from datetime import timedelta
+    utc_now = datetime.now(timezone.utc)
+    cst_now = utc_now + timedelta(hours=8)   # 北京时间 = UTC+8
+    time_str = (
+        f"🕐 {cst_now.strftime('%Y-%m-%d %H:%M:%S')} 北京时间\n"
+        f"   ({utc_now.strftime('%H:%M:%S')} UTC)"
+    )
 
     spot_block = (
         f"  BTC  <code>{_fmt(spot.get('BTCUSDT', 0))}</code> USD\n"
         f"  ETH  <code>{_fmt(spot.get('ETHUSDT', 0))}</code> USD\n"
-        f"  SOL  <code>{_fmt(spot.get('SOLUSDT', 0))}</code> USD"
+        f"  SOL  <code>{_fmt(spot.get('SOLUSDT', 0))}</code> USD\n"
+        f"  <i>实时报价 · 数据源：CoinGecko</i>"
     )
 
     def rank_block(items: list[dict]) -> str:
@@ -164,6 +171,7 @@ def build_message(
         return lines
 
     return (
+        f"{time_str}\n"
         "🚀 <b>猎人系统：实时行情探测报告</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "📌 <b>主流现货价格</b>\n"
@@ -174,9 +182,7 @@ def build_message(
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "🔴 <b>24h 跌幅榜 Top 10</b>\n"
         f"{rank_block(losers)}"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "📊 <i>数据来源：CoinGecko</i>\n"
-        f"⏱  {now}"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━"
     )
 
 
