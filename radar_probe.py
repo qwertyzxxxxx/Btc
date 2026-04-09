@@ -1,26 +1,31 @@
 """
-Sovereign Hunter V4.3.1: Macro Pulse — Sniper Edition
+Sovereign Hunter V5.0: Iron Law Executor
 ════════════════════════════════════════════════════════════
-四猎场宏观共振 + 分级猎杀量化系统
+铁律执行官 · 静默猎杀 · 影子战绩 · 自动下单 · 永久云端潜伏
 
   类1 (压舱石)  : BTC / ETH / SOL
-  类2 (美股科技): MUU / SNDK / QQQ  (币安已上线合约/现货)
-  类3 (贵金属)  : XAUT / PAXG        (黄金)
+  类2 (美股科技): SNDK / QQQ   (币安合约)
+  类3 (贵金属)  : XAUT          (黄金)
   类4 (热点猎场): 合约 24h 涨幅榜 Top10，流动性过滤 Vol > $50M
 
-宏观共振触发条件（90% 胜率门槛）:
-  ① 类3 黄金上涨 > 0.3%  且
-  ② 类1 BTC  上涨 > 0.3%  且
-  ③ 类2 美股最大跌幅 > -3%（未暴跌）  且
-  ④ 类4 热点中存在 AltRank<10 && Sentiment>0 的社交 Alpha 币
+数据源:
+  Binance fapi  · IPRoyal 德国住宅代理
+  LunarCrush    · CryptoPanic 新闻感应器
+  Gemini 2.5 flash-lite 逻辑审计
 
-评分规则:
-  Gemini 深度审计输出 0-100 分
-  ≥ 95 分 → 自动交易信号（5x 杠杆 / 10% 仓位）
-  85-94 分 → Telegram"高价值潜伏机会"提醒
-  < 85 分  → 记录日志，不发出信号
+评分铁律 (V5.0):
+  ≥ 95 分 → 自动下单 (500 USDT × 5x 杠杆)
+  90-94 分 → 猎杀指令推送，等待老板确认
+  75-89 分 → 影子库记录，不推 Telegram
+  < 75 分  → 静默丢弃
 
-定时播报: 每天 16:00 巴厘岛时间（WITA = UTC+8）
+Telegram 极简协议 (V5.0):
+  只允许两类消息：
+    ① 【实战简报】— 0/6/12/18:00 北京时间，6h 定时
+    ② 【猎杀指令】— 评分≥90 + 复查通过，随时触发
+  严禁：过程日志、API报错、启动确认、404通知
+
+部署: Replit Reserved VM · 自动重启 · logs.txt 心跳监控
 ════════════════════════════════════════════════════════════
 """
 
@@ -742,6 +747,30 @@ def send_telegram(text: str, max_retries: int = 3) -> bool:
         time.sleep(0.4)
 
     return all_ok
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.0 心跳记录器（每小时写入 logs.txt，Deployment 健康检测）
+# ══════════════════════════════════════════════════════════════
+HEARTBEAT_FILE = "logs.txt"
+
+def write_heartbeat(status: str = "OK", extra: str = "") -> None:
+    """
+    向 logs.txt 追加一行心跳记录。
+    Replit Deployment 可通过此文件判断进程是否存活。
+    格式: 2026-04-09 10:17 UTC | V5.0 | STATUS | [extra]
+    """
+    now_utc = datetime.now(timezone.utc)
+    ts      = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    line    = f"{ts} | V5.0 Iron Law | {status}"
+    if extra:
+        line += f" | {extra}"
+    try:
+        with open(HEARTBEAT_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception as e:
+        print(f"[WARN] 心跳写入失败: {e}")
+    print(f"  [💓心跳] {line}")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2206,14 +2235,33 @@ def main():
     print("\n[A] 验证住宅代理...")
     proxy_ip = verify_proxy()
 
-    print("\n[B] 初始化 ccxt Binance 合约...")
+    print("\n[B] 初始化 ccxt Binance 合约（最多重试 5 次）...")
     exchange = make_exchange()
-    try:
-        exchange.load_markets()
-        print(f"  [OK] 市场加载完成，共 {len(exchange.markets)} 个交易对")
-    except Exception as e:
-        print(f"\n[FATAL] 市场加载失败: {e}")
-        sys.exit(1)
+    for _attempt in range(1, 6):
+        try:
+            exchange.load_markets()
+            print(f"  [OK] 市场加载完成，共 {len(exchange.markets)} 个交易对")
+            break
+        except Exception as e:
+            print(f"  [WARN] 市场加载失败（第{_attempt}次）: {e}")
+            if _attempt >= 5:
+                print("  [FATAL] 连续 5 次市场加载失败，等待 120 秒后重试整个初始化...")
+                time.sleep(120)
+                # 重置 exchange 对象重试
+                exchange = make_exchange()
+                for _r in range(1, 6):
+                    try:
+                        exchange.load_markets()
+                        print(f"  [OK] 二轮加载成功，共 {len(exchange.markets)} 个交易对")
+                        break
+                    except Exception as e2:
+                        print(f"  [WARN] 二轮加载失败（第{_r}次）: {e2}")
+                        if _r >= 5:
+                            print("  [FATAL] 二轮仍失败，系统退出")
+                            sys.exit(1)
+                        time.sleep(30 * _r)
+                break
+            time.sleep(10 * _attempt)   # 10s / 20s / 30s / 40s 退避
 
     # ── 仅测试新闻雷达 ────────────────────────────────────────
     if args.test_news:
@@ -2247,74 +2295,96 @@ def main():
 
     last_patrol_key   = None
     last_daily_date   = None
-    last_shadow_hour  = None   # (date, hour) 防重复影子结算
+    last_shadow_hour  = None   # (date, hour) 防重复影子结算 + 心跳
+    last_hb_hour      = None   # (date, hour) 防重复心跳写入
 
     now_bj = datetime.now(timezone.utc) + WITA
     print(f"  ⏰ 下次实战简报：{_next_patrol_str(now_bj.hour)} 北京时间")
+    write_heartbeat("STARTUP", f"代理={proxy_ip}")
 
-    _api_err_count  = 0
-    _last_err_alert = 0
+    _api_err_count = 0
 
+    # ════════════════════════════════════════════
+    # 主调度循环（Anti-Crash 外壳：任何异常均被捕获，系统不退出）
+    # ════════════════════════════════════════════
     while True:
-        now_utc   = datetime.now(timezone.utc)
-        now_bj    = now_utc + WITA
-        today_bj  = now_bj.date()
-        h         = now_bj.hour
-        m         = now_bj.minute
+        try:
+            now_utc   = datetime.now(timezone.utc)
+            now_bj    = now_utc + WITA
+            today_bj  = now_bj.date()
+            h         = now_bj.hour
+            m         = now_bj.minute
 
-        # ── 每小时影子战绩后台结算（静默，不推 Telegram）─────────
-        shadow_hour_key = (today_bj, h)
-        if last_shadow_hour != shadow_hour_key:
-            try:
-                settled = check_shadow_trades(exchange)
-                if settled:
-                    print(f"  [影子] {now_bj.strftime('%H:%M')} BJ — 结算 {settled} 条虚拟订单")
-            except Exception as e:
-                print(f"  [WARN] 影子结算失败: {e}")
-            last_shadow_hour = shadow_hour_key
+            # ── 每小时心跳写入 logs.txt（健康检测，不推 Telegram）──
+            hb_key = (today_bj, h)
+            if last_hb_hour != hb_key:
+                try:
+                    ss  = get_shadow_stats(hours=24)
+                    write_heartbeat(
+                        "RUNNING",
+                        f"24h胜率={ss['win_rate']:.1f}% 开仓={ss['open_count']}",
+                    )
+                except Exception:
+                    write_heartbeat("RUNNING")
+                last_hb_hour = hb_key
 
-        # ── 今日亏损守卫（全局检查，若触发则跳过开单相关模块）──
-        is_safe, today_pnl = daily_loss_guard()
-        if not is_safe:
-            print(f"  [⛔守卫] {now_bj.strftime('%H:%M')} 今日亏损 {today_pnl:.1f}U ≥ {DAILY_LOSS_LIMIT}U，系统进入休眠")
-            time.sleep(3600)   # 休眠 1 小时后重新评估
-            continue
+            # ── 每小时影子战绩后台结算（静默，不推 Telegram）──────
+            shadow_hour_key = (today_bj, h)
+            if last_shadow_hour != shadow_hour_key:
+                try:
+                    settled = check_shadow_trades(exchange)
+                    if settled:
+                        print(f"  [影子] {now_bj.strftime('%H:%M')} BJ — 结算 {settled} 条虚拟订单")
+                except Exception as e:
+                    print(f"  [WARN] 影子结算失败: {e}")
+                last_shadow_hour = shadow_hour_key
 
-        # ── 6h 实战简报（唯一定时 Telegram 消息）────────────────
-        patrol_key = (today_bj, h)
-        if (h in PATROL_HOURS and m < 5 and last_patrol_key != patrol_key):
-            print(f"\n[实战简报] {now_bj.strftime('%H:%M')} BJ — 触发6h实战简报")
-            try:
-                run_patrol(proxy_ip, exchange)
-                _api_err_count = 0
-            except requests.exceptions.ProxyError as e:
-                _api_err_count += 1
-                print(f"[ERROR] 代理错误: {e}")
-                if time.time() - _last_err_alert > 1800:
-                    send_telegram(f"🔴 V5.0 代理异常（第{_api_err_count}次）：{str(e)[:120]}")
-                    _last_err_alert = time.time()
-                if _api_err_count >= 3:
-                    print("  [流量保护] 连续失败 3 次，休眠 10 分钟...")
-                    time.sleep(600)
+            # ── 今日亏损守卫──────────────────────────────────────
+            is_safe, today_pnl = daily_loss_guard()
+            if not is_safe:
+                print(f"  [⛔守卫] {now_bj.strftime('%H:%M')} 今日亏损 {today_pnl:.1f}U ≥ {DAILY_LOSS_LIMIT}U，系统进入休眠")
+                write_heartbeat("LOSS_GUARD", f"今日亏损={today_pnl:.1f}U")
+                time.sleep(3600)
+                continue
+
+            # ── 6h 实战简报（唯一定时 Telegram 消息）─────────────
+            patrol_key = (today_bj, h)
+            if (h in PATROL_HOURS and m < 5 and last_patrol_key != patrol_key):
+                print(f"\n[实战简报] {now_bj.strftime('%H:%M')} BJ — 触发6h实战简报")
+                try:
+                    run_patrol(proxy_ip, exchange)
                     _api_err_count = 0
-            except Exception as e:
-                print(f"[ERROR] 实战简报异常: {e}")
-                send_telegram(f"⚠️ V5.0 实战简报异常：{str(e)[:200]}")
-            last_patrol_key = patrol_key
-            print(f"  ⏰ 下次实战简报：{_next_patrol_str(h)} 北京时间")
+                except requests.exceptions.ProxyError as e:
+                    _api_err_count += 1
+                    print(f"[ERROR] 代理错误 (第{_api_err_count}次): {e}")
+                    write_heartbeat("PROXY_ERR", str(e)[:80])
+                    if _api_err_count >= 3:
+                        print("  [流量保护] 连续失败 3 次，休眠 10 分钟...")
+                        time.sleep(600)
+                        _api_err_count = 0
+                except Exception as e:
+                    print(f"[ERROR] 实战简报异常: {e}")
+                    write_heartbeat("PATROL_ERR", str(e)[:80])
+                last_patrol_key = patrol_key
+                print(f"  ⏰ 下次实战简报：{_next_patrol_str(h)} 北京时间")
 
-        # ── 每日 16:00 日报（合并进 run_patrol，不单独推）────────
-        # V5.0 协议：极简原则，日报由 16:00 的 6h 实战简报代替
-        # 若 16:00 不在 PATROL_HOURS，单独触发一次 run_patrol
-        if (h == DAILY_HOUR and m < 5
-                and last_daily_date != today_bj
-                and h not in PATROL_HOURS):
-            print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 16:00 独立简报")
-            try:
-                run_patrol(proxy_ip, exchange)
-            except Exception as e:
-                print(f"[ERROR] 日报异常: {e}")
-            last_daily_date = today_bj
+            # ── 16:00 若不在 PATROL_HOURS，单独触发一次简报 ──────
+            if (h == DAILY_HOUR and m < 5
+                    and last_daily_date != today_bj
+                    and h not in PATROL_HOURS):
+                print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 16:00 独立简报")
+                try:
+                    run_patrol(proxy_ip, exchange)
+                except Exception as e:
+                    print(f"[ERROR] 日报异常: {e}")
+                    write_heartbeat("DAILY_ERR", str(e)[:80])
+                last_daily_date = today_bj
+
+        except Exception as outer_e:
+            # ── 最外层防崩壳：捕获一切未预料异常，记录后继续运行 ─
+            print(f"[FATAL] 主循环捕获未处理异常: {outer_e}")
+            write_heartbeat("LOOP_ERR", str(outer_e)[:120])
+            time.sleep(30)    # 短暂等待后继续，不退出
 
         time.sleep(60)
 
