@@ -1,5 +1,5 @@
 """
-Sovereign Hunter V5.0: Iron Law Executor
+Sovereign Hunter V5.1: Iron Law Executor · 宏观猎手
 ════════════════════════════════════════════════════════════
 铁律执行官 · 静默猎杀 · 影子战绩 · 自动下单 · 永久云端潜伏
 
@@ -107,6 +107,11 @@ CLASS4_VOL_MIN  = 50_000_000   # $50M 24h 流动性过滤
 GOLD_UP_THRES   =  0.3   # 黄金需涨 > 0.3%
 BTC_UP_THRES    =  0.3   # BTC 需同步涨 > 0.3%
 STOCK_CRASH_THR = -3.0   # 美股跌超 3% 视为暴跌
+
+# V5.1 宏观猎手阈值
+WTI_VOL_THRES   =  3.0   # 原油单日波动 > ±3% → 触发加密仓位风险重测
+WTI_GEO_THRES   =  5.0   # 原油单日暴涨 > +5% → 地缘政治预警 + Telegram 弹窗
+DXY_SURGE_THRES =  0.8   # 美元指数涨幅 > 0.8% → 风险警报
 
 # 交易参数
 INITIAL_CAPITAL = 5_000  # USDT
@@ -358,6 +363,110 @@ def check_macro_resonance(
 
 
 # ══════════════════════════════════════════════════════════════
+# V5.1 宏观市场：WTI 原油 + DXY 美元指数（Yahoo Finance 免费接口）
+# ══════════════════════════════════════════════════════════════
+_MACRO_TICKERS = {
+    "WTI": "CL=F",        # WTI 原油期货
+    "DXY": "DX-Y.NYB",   # 美元指数
+    "USO": "USO",         # WTI ETF（备用）
+}
+
+def get_macro_market() -> dict:
+    """
+    拉取 WTI 原油 & DXY 美元指数行情（Yahoo Finance，无需 Key）。
+    返回:
+      {
+        "wti_price": float, "wti_pct": float, "wti_ok": bool,
+        "dxy_price": float, "dxy_pct": float, "dxy_ok": bool,
+        "geo_alert": bool,   # WTI 单日暴涨 > WTI_GEO_THRES
+        "risk_recheck": bool # WTI 波动 > WTI_VOL_THRES
+      }
+    """
+    result = {
+        "wti_price": 0.0, "wti_pct": 0.0, "wti_ok": False,
+        "dxy_price": 0.0, "dxy_pct": 0.0, "dxy_ok": False,
+        "geo_alert": False, "risk_recheck": False,
+    }
+
+    def _yf_quote(ticker: str) -> tuple[float, float]:
+        """返回 (current_price, pct_change_24h)"""
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
+        headers = {"User-Agent": "Mozilla/5.0"}
+        try:
+            r = requests.get(url, headers=headers, proxies=PROXIES,
+                             params={"interval": "1d", "range": "2d"}, timeout=12)
+            if r.status_code != 200:
+                return 0.0, 0.0
+            data = r.json()
+            meta  = data["chart"]["result"][0]["meta"]
+            price = float(meta.get("regularMarketPrice") or 0)
+            prev  = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0)
+            pct   = ((price - prev) / prev * 100) if prev else 0.0
+            return price, pct
+        except Exception as ex:
+            print(f"  [WARN] Yahoo Finance {ticker}: {ex}")
+            return 0.0, 0.0
+
+    print("  [V5.1] 抓取 WTI 原油行情...")
+    wti_price, wti_pct = _yf_quote("CL=F")
+    if wti_price == 0.0:
+        print("  [V5.1] WTI 主接口失败，尝试 USO ETF...")
+        wti_price, wti_pct = _yf_quote("USO")
+
+    if wti_price > 0:
+        result["wti_price"]    = wti_price
+        result["wti_pct"]      = wti_pct
+        result["wti_ok"]       = True
+        result["geo_alert"]    = wti_pct >= WTI_GEO_THRES
+        result["risk_recheck"] = abs(wti_pct) >= WTI_VOL_THRES
+        print(f"    WTI: ${wti_price:.2f}  {wti_pct:+.2f}%"
+              f"{'  ⚠️ 地缘预警' if result['geo_alert'] else ''}"
+              f"{'  🔄 风险重测' if result['risk_recheck'] else ''}")
+
+    print("  [V5.1] 抓取 DXY 美元指数行情...")
+    dxy_price, dxy_pct = _yf_quote("DX-Y.NYB")
+    if dxy_price > 0:
+        result["dxy_price"] = dxy_price
+        result["dxy_pct"]   = dxy_pct
+        result["dxy_ok"]    = True
+        print(f"    DXY: {dxy_price:.2f}  {dxy_pct:+.2f}%")
+
+    return result
+
+
+def _crypto_risk_recheck(class1: list[dict], macro_mkt: dict) -> str:
+    """
+    当 WTI 波动超阈值时，对加密仓位进行风险重测，返回分析文案。
+    """
+    wti_pct = macro_mkt.get("wti_pct", 0)
+    dxy_pct = macro_mkt.get("dxy_pct", 0)
+    btc_pct = next((x["pct"] for x in class1 if x["symbol"] == "BTC"), 0.0)
+    eth_pct = next((x["pct"] for x in class1 if x["symbol"] == "ETH"), 0.0)
+
+    # 相关性判断
+    if wti_pct > 0 and btc_pct < 0:
+        corr_note = "原油↑加密↓ — 资金流向避险能源，加密承压"
+    elif wti_pct > 0 and btc_pct > 0:
+        corr_note = "原油↑加密↑ — 风险偏好同步走强，流动性充裕"
+    elif wti_pct < 0 and btc_pct > 0:
+        corr_note = "原油↓加密↑ — 通缩预期缓解，科技/加密获益"
+    else:
+        corr_note = "原油↓加密↓ — 全面避险模式，需谨慎"
+
+    dxy_note = "美元走强 → 加密承压" if dxy_pct > DXY_SURGE_THRES else (
+               "美元走弱 → 加密获益" if dxy_pct < -DXY_SURGE_THRES else "美元平稳")
+
+    lines = [
+        f"🔄 <b>加密仓位风险重测（原油波动触发）</b>",
+        f"  WTI 波动：<code>{wti_pct:+.2f}%</code>  DXY：<code>{dxy_pct:+.2f}%</code>",
+        f"  BTC：<code>{btc_pct:+.2f}%</code>  ETH：<code>{eth_pct:+.2f}%</code>",
+        f"  相关性判断：{corr_note}",
+        f"  美元信号：{dxy_note}",
+    ]
+    return "\n".join(lines)
+
+
+# ══════════════════════════════════════════════════════════════
 # LunarCrush 社交 Alpha（类4热点榜 Top3 扫描）
 # ══════════════════════════════════════════════════════════════
 _LUNAR_SLUG: dict[str, str] = {
@@ -484,6 +593,74 @@ def gemini_macro_audit(macro_state: dict, alpha_coins: list[dict]) -> tuple[int,
     except Exception as e:
         print(f"  [WARN] Gemini 审计失败: {e}")
         return 0, ""
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.1 地缘政治影响分析（霍尔木兹海峡专项审计）
+# ══════════════════════════════════════════════════════════════
+_HORMUZ_KEYWORDS = [
+    "hormuz", "霍尔木兹", "iran", "伊朗", "strait", "oil", "crude",
+    "middle east", "中东", "opec", "oilfield", "sanction", "制裁",
+    "geopolit", "地缘", "israel", "以色列", "houthi", "胡塞",
+    "tanker", "油轮", "persian gulf", "波斯湾", "saudi", "沙特",
+]
+
+def gemini_geopolitical_audit(
+    wti_pct: float,
+    dxy_pct: float,
+    news_items: list[dict],
+) -> str:
+    """
+    地缘政治影响分析 — 专门审计霍尔木兹/中东/原油相关新闻。
+    仅在 WTI 波动 > WTI_VOL_THRES 或存在相关新闻时触发。
+    返回分析文案（空字符串 = 未触发）。
+    """
+    if not GEMINI_KEY:
+        return ""
+
+    # 筛选地缘/原油相关新闻
+    geo_news = [
+        n for n in news_items
+        if any(kw in (n.get("title", "") + n.get("domain", "")).lower()
+               for kw in _HORMUZ_KEYWORDS)
+    ]
+
+    if not geo_news and abs(wti_pct) < WTI_VOL_THRES:
+        return ""
+
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_KEY)
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
+
+        news_desc = "\n".join(
+            f"  [{i+1}] {n.get('title','')[:80]}"
+            for i, n in enumerate(geo_news[:5])
+        ) if geo_news else "  （无直接相关新闻，基于 WTI 价格波动分析）"
+
+        prompt = (
+            "你是全球顶级地缘政治量化分析师，专注于霍尔木兹海峡和中东原油风险。\n\n"
+            f"【当前市场数据】\n"
+            f"  WTI 原油：{wti_pct:+.2f}%（{'暴涨预警' if wti_pct >= WTI_GEO_THRES else '正常波动'}）\n"
+            f"  DXY 美元：{dxy_pct:+.2f}%\n\n"
+            f"【相关地缘新闻】\n{news_desc}\n\n"
+            "请执行地缘政治影响审计（每步≤30字，中文）：\n"
+            "① 霍尔木兹海峡/中东局势当前风险等级？（低/中/高/极高）\n"
+            "② 原油波动是否具有地缘政治驱动性？理由。\n"
+            "③ 对全球加密货币市场的传导路径和时间窗口？\n"
+            "④ 建议交易者的应对动作：加密仓位是否需要对冲？\n\n"
+            "最后输出：【地缘风险: X级】（X为低/中/高/极高）\n"
+            "严格按照①②③④【地缘风险: X级】格式输出，不要任何多余内容。"
+        )
+
+        resp = model.generate_content(prompt)
+        text = resp.text.strip()
+        print(f"  [V5.1-Geo] 地缘政治审计完成")
+        return text
+
+    except Exception as e:
+        print(f"  [WARN] 地缘政治审计失败: {e}")
+        return ""
 
 
 # ══════════════════════════════════════════════════════════════
@@ -1861,11 +2038,14 @@ def build_patrol_report(
     patrol_points : str,
     balance       : dict,
     next_patrol_bj: str,
-    news_items      : list[dict] | None = None,
-    news_analysis   : str               = "",
-    news_score      : int               = 0,
-    news_force_pick : str               = "",
-    shadow_stats    : dict | None       = None,
+    news_items        : list[dict] | None = None,
+    news_analysis     : str               = "",
+    news_score        : int               = 0,
+    news_force_pick   : str               = "",
+    shadow_stats      : dict | None       = None,
+    macro_mkt         : dict | None       = None,
+    geo_analysis      : str               = "",
+    risk_recheck_block: str               = "",
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -2048,8 +2228,59 @@ def build_patrol_report(
         f"  下次巡检：<b>{next_patrol_bj}</b> 北京时间\n"
     )
 
+    # ── V5.1 原油 + DXY + 三市相关性板块 ────────────────────────
+    oil_block = ""
+    if macro_mkt and macro_mkt.get("wti_ok"):
+        wti_p   = macro_mkt["wti_price"]
+        wti_pct = macro_mkt["wti_pct"]
+        dxy_p   = macro_mkt["dxy_price"]
+        dxy_pct = macro_mkt["dxy_pct"]
+        btc_pct = macro_state.get("btc_pct", 0)
+
+        # 三市相关性
+        if wti_pct > 0 and btc_pct < 0:
+            corr = "🔴 原油↑加密↓ — 资金流向能源，加密承压"
+        elif wti_pct > 0 and btc_pct > 0:
+            corr = "🟢 原油↑加密↑ — 风险偏好同步，流动性充裕"
+        elif wti_pct < 0 and btc_pct > 0:
+            corr = "🟡 原油↓加密↑ — 通缩预期缓解，科技/加密获益"
+        else:
+            corr = "⚫ 原油↓加密↓ — 全面避险，谨慎操作"
+
+        dxy_note = ("💵 美元走强 → 加密承压" if dxy_pct > DXY_SURGE_THRES else
+                    "💵 美元走弱 → 加密获益" if dxy_pct < -DXY_SURGE_THRES else
+                    "💵 美元平稳")
+
+        geo_badge = "  🚨 <b>地缘预警</b>" if macro_mkt.get("geo_alert") else (
+                    "  🔄 <b>风险重测</b>" if macro_mkt.get("risk_recheck") else "")
+
+        oil_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🛢 <b>【宏观猎场】原油 vs 美股 vs 加密</b>{geo_badge}\n"
+            f"  WTI 原油：<code>${wti_p:.2f}</code>  "
+            f"<code>{wti_pct:+.2f}%</code>  {_arrow(wti_pct)}\n"
+        )
+        if macro_mkt.get("dxy_ok"):
+            oil_block += (
+                f"  DXY 美元：<code>{dxy_p:.2f}</code>  "
+                f"<code>{dxy_pct:+.2f}%</code>  {_arrow(dxy_pct)}\n"
+            )
+        oil_block += (
+            f"  {corr}\n"
+            f"  {dxy_note}\n"
+        )
+        if risk_recheck_block:
+            import html as _html3
+            oil_block += f"<pre>{_html3.escape(risk_recheck_block)}</pre>\n"
+        if geo_analysis:
+            import html as _html4
+            oil_block += (
+                f"  🌐 <b>Gemini 地缘分析</b>\n"
+                f"  <pre>{_html4.escape(geo_analysis[:300])}</pre>\n"
+            )
+
     return (
-        "📊 <b>Sovereign Hunter V5.0 · 铁律执行官 · 实战简报</b>\n"
+        "📊 <b>Sovereign Hunter V5.1 · 宏观猎手 · 实战简报</b>\n"
         f"{ts}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "🌡️ <b>【大盘体感】BTC / ETH / SOL</b>\n"
@@ -2058,6 +2289,7 @@ def build_patrol_report(
         "🔭 <b>【宏观共振】黄金 vs BTC vs 美股</b>\n"
         f"{macro_block}"
         f"{resonance_conclusion}\n"
+        f"{oil_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "🎯 <b>【猎场搜寻】AltRank≤30 · Top10</b>\n"
         f"{hunt_block}"
@@ -2069,7 +2301,7 @@ def build_patrol_report(
         "⚙️ <b>【账户状态】</b>\n"
         f"{status_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>V5.0 铁律执行官 · 猎杀指令仅在评分≥90时弹出 · 影子战绩持续验证</i>"
+        "🔗 <i>V5.1 宏观猎手 · 全球宏观收割机 · 影子战绩持续验证</i>"
     )
 
 
@@ -2137,6 +2369,18 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     else:
         print("\n  [巡检] 无社交候选，跳过 Gemini 点位方案")
 
+    # ── V5.1 宏观市场：WTI 原油 + DXY 美元指数 ────────────────────
+    print("\n  [V5.1] 宏观市场扫描（WTI原油 + DXY美元指数）...")
+    macro_mkt = get_macro_market()
+    macro_state["wti_price"]    = macro_mkt["wti_price"]
+    macro_state["wti_pct"]      = macro_mkt["wti_pct"]
+    macro_state["wti_ok"]       = macro_mkt["wti_ok"]
+    macro_state["dxy_price"]    = macro_mkt["dxy_price"]
+    macro_state["dxy_pct"]      = macro_mkt["dxy_pct"]
+    macro_state["dxy_ok"]       = macro_mkt["dxy_ok"]
+    macro_state["geo_alert"]    = macro_mkt["geo_alert"]
+    macro_state["risk_recheck"] = macro_mkt["risk_recheck"]
+
     # ── 新闻情报模块（严禁死等共振！先抓新闻）──────────────────
     print("\n  [巡检] 抓取突发新闻情报（CryptoPanic v2）...")
     news_items    = get_news_intel()
@@ -2158,6 +2402,49 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         print("  [巡检] Gemini 新闻精选推演（强制模式）...")
         news_force_pick = gemini_force_news_pick(news_items)
 
+    # ── V5.1 地缘政治审计（霍尔木兹专项）─────────────────────────
+    geo_analysis = ""
+    if macro_mkt["wti_ok"]:
+        print("\n  [V5.1] 地缘政治影响审计（霍尔木兹专项）...")
+        geo_analysis = gemini_geopolitical_audit(
+            macro_mkt["wti_pct"],
+            macro_mkt["dxy_pct"],
+            news_items,
+        )
+
+    # ── V5.1 原油暴涨地缘预警弹窗（独立推送，先于简报）──────────
+    if macro_mkt["geo_alert"]:
+        print(f"\n  [⚠️ 地缘预警] WTI 暴涨 {macro_mkt['wti_pct']:+.2f}% — 发送预警弹窗...")
+        wti_p   = macro_mkt["wti_price"]
+        wti_pct = macro_mkt["wti_pct"]
+        dxy_pct = macro_mkt["dxy_pct"]
+        now_bj_str = (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d %H:%M")
+        geo_alert_msg = (
+            f"⚠️ <b>宏观环境突变 — 地缘政治预警</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🛢 WTI 原油：<code>${wti_p:.2f}</code>  "
+            f"<b><code>{wti_pct:+.2f}%</code></b>  🔥 地缘暴涨\n"
+            f"💵 DXY 美元：<code>{dxy_pct:+.2f}%</code>\n"
+            f"⏰ {now_bj_str} 北京时间\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🚨 <b>建议止盈/平仓高杠杆加密货币仓位，切换至避险/能源赛道。</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        )
+        if geo_analysis:
+            import html as _html2
+            geo_alert_msg += (
+                f"🌐 <b>Gemini 地缘分析</b>\n"
+                f"<pre>{_html2.escape(geo_analysis)}</pre>\n"
+            )
+        geo_alert_msg += "🔗 <i>V5.1 宏观猎手 · 全球宏观收割机</i>"
+        send_telegram(geo_alert_msg)
+
+    # ── V5.1 加密风险重测（WTI 波动 > 3%，非暴涨情形）────────────
+    risk_recheck_block = ""
+    if macro_mkt["risk_recheck"] and not macro_mkt["geo_alert"]:
+        risk_recheck_block = _crypto_risk_recheck(class1, macro_mkt)
+        print(f"  [V5.1] 加密风险重测已触发，注入简报")
+
     # 账户余额
     print("\n  [巡检] 账户余额查询...")
     balance = get_account_balance()
@@ -2168,14 +2455,14 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
     next_bj_str = f"{next_hour:02d}:00"
 
-    # ── V5.0 影子战绩结算（每次巡检顺带结算一次）────────────────
+    # ── V5.1 影子战绩结算（每次巡检顺带结算一次）────────────────
     print("\n  [影子] 影子战绩结算...")
     settled_n = check_shadow_trades(exchange)
     print(f"    本次结算 {settled_n} 条")
     shadow_stats = get_shadow_stats(hours=24)
     print(f"    24h 胜率 {shadow_stats['win_rate']:.1f}%  平均盈亏 {shadow_stats['avg_pnl']:+.2f}%")
 
-    # 构建并推送【实战简报】（V5.0 极简协议，仅两类消息之一）
+    # 构建并推送【实战简报】（V5.1 极简协议，仅两类消息之一）
     print("\n  [巡检] 推送实战简报...")
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
@@ -2186,6 +2473,9 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         news_score=news_score,
         news_force_pick=news_force_pick,
         shadow_stats=shadow_stats,
+        macro_mkt=macro_mkt,
+        geo_analysis=geo_analysis,
+        risk_recheck_block=risk_recheck_block,
     )
     send_telegram(report)
     print("  ✅ 巡检完成")
