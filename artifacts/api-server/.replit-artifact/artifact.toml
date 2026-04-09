@@ -14,11 +14,15 @@ run = "pnpm --filter @workspace/api-server run dev"
 
 [services.production]
 
+[services.production.build]
+args = ["pnpm", "--filter", "@workspace/api-server", "run", "build"]
+
 [services.production.run]
-args = ["python3.11", "radar_probe.py"]
+args = ["node", "--enable-source-maps", "artifacts/api-server/dist/index.mjs"]
 
 [services.production.run.env]
 PORT = "8080"
+NODE_ENV = "production"
 
 [services.production.health.startup]
 path = "/"

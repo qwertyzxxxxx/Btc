@@ -2284,7 +2284,9 @@ def main():
     print("═" * 62)
 
     # ── V5.0 健康检查服务器（Replit Deployment 必需，后台运行）──
-    start_health_server()
+    # 当 BOT_MODE=subprocess 时由宿主进程（Node.js）负责健康检查，跳过本地端口绑定
+    if os.environ.get("BOT_MODE") != "subprocess":
+        start_health_server()
 
     # ── 代理 + 交易所初始化（启动时做一次）───────────────────
     print("\n[A] 验证住宅代理...")
