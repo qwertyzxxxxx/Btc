@@ -26,6 +26,7 @@ Sovereign Hunter V4.1: Macro Pulse
 
 import os
 import sys
+import re
 import time
 import html as _html
 import argparse
@@ -48,11 +49,12 @@ _RAW_PROXY  = _require("PROXY_URL")
 TG_TOKEN    = _require("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID  = _require("TELEGRAM_CHAT_ID")
 
-LUNAR_KEY   = os.environ.get("LUNAR_KEY",       "").strip()
-GEMINI_KEY  = os.environ.get("GEMINI_API_KEY",  "").strip()
-BN_KEY      = os.environ.get("BINANCE_KEY",     "").strip()
-BN_SECRET   = os.environ.get("BINANCE_SECRET",  "").strip()
-AUTO_TRADE  = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
+LUNAR_KEY       = os.environ.get("LUNAR_KEY",         "").strip()
+GEMINI_KEY      = os.environ.get("GEMINI_API_KEY",   "").strip()
+BN_KEY          = os.environ.get("BINANCE_KEY",      "").strip()
+BN_SECRET       = os.environ.get("BINANCE_SECRET",   "").strip()
+CRYPTOPANIC_KEY = os.environ.get("CRYPTOPANIC_KEY",  "").strip()
+AUTO_TRADE      = os.environ.get("AUTO_TRADE", "false").strip().lower() == "true"
 
 # ══════════════════════════════════════════════════════════════
 # 代理规范化
@@ -103,6 +105,7 @@ TRADE_PCT       = 0.10
 LEVERAGE        = 5
 SCORE_AUTO      = 95     # ≥95 → 自动下单
 SCORE_ALERT     = 85     # 85-94 → 高价值提醒
+NEWS_CRITICAL   = 85     # 新闻影响评分 ≥85 → 立即特快推送
 
 # 时区
 WITA         = timedelta(hours=8)   # 巴厘岛 / 北京时间 UTC+8
@@ -423,7 +426,7 @@ def gemini_macro_audit(macro_state: dict, alpha_coins: list[dict]) -> tuple[int,
     try:
         import google.generativeai as genai
         genai.configure(api_key=GEMINI_KEY)
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
 
         coins_desc = "\n".join(
             f"  • {x['symbol']}: 合约24h涨幅{x['pct']:.2f}%，"
@@ -845,6 +848,200 @@ def get_patrol_social(gainers_top5: list[dict]) -> list[dict]:
 
 
 # ══════════════════════════════════════════════════════════════
+# 巡检模块 D1：CryptoPanic 新闻情报抓取
+# ══════════════════════════════════════════════════════════════
+def _parse_rss_items(xml_bytes: bytes, source: str) -> list[dict]:
+    """将 RSS XML 解析成统一的新闻 dict 格式。"""
+    import xml.etree.ElementTree as ET
+    try:
+        root  = ET.fromstring(xml_bytes)
+        items = root.findall(".//item")
+        result = []
+        for idx, it in enumerate(items[:8]):
+            title = (it.find("title").text or "").strip()       if it.find("title")       is not None else ""
+            link  = (it.find("link").text  or "").strip()       if it.find("link")        is not None else ""
+            pub   = (it.find("pubDate").text or "").strip()     if it.find("pubDate")     is not None else ""
+            if not title:
+                continue
+            # 尝试提取提币种关键词（简单匹配大写 3-5 字母）
+            currencies = re.findall(r"\b(BTC|ETH|SOL|XRP|BNB|USDT|DOGE|ADA|AVAX|MATIC|LINK|DOT)\b",
+                                    title.upper())
+            result.append({
+                "id":           f"{source}_{idx}",
+                "title":        title,
+                "url":          link,
+                "currencies":   list(dict.fromkeys(currencies)),   # 去重保序
+                "votes":        0,
+                "published_at": pub,
+                "is_important": False,
+                "source":       source,
+            })
+        return result
+    except Exception as e:
+        print(f"  [WARN] RSS 解析失败({source}): {e}")
+        return []
+
+
+def get_news_intel() -> list[dict]:
+    """
+    三层新闻情报抓取策略（全部走 PROXY_URL，防 IP 污染）：
+      层1：CryptoPanic API（需 CRYPTOPANIC_KEY 且已激活）
+      层2：CryptoPanic RSS（公开免费，无需 Key）
+      层3：CoinDesk + CoinTelegraph RSS（行业权威 RSS）
+    返回去重后最多 10 条，按热度/顺序排列。
+    """
+    items   : dict[str, dict] = {}
+    api_ok  = False
+
+    # ══ 层1：CryptoPanic API ═══════════════════════════════════
+    if CRYPTOPANIC_KEY:
+        for endpoint in [
+            "https://cryptopanic.com/api/v1/posts/",
+            "https://cryptopanic.com/api/pro/v1/posts/",
+        ]:
+            try:
+                r = requests.get(endpoint, params={
+                    "auth_token": CRYPTOPANIC_KEY,
+                    "public":     "true",
+                    "kind":       "news",
+                }, proxies=PROXIES, timeout=15)
+                if r.status_code == 200 and "results" in r.text:
+                    data = r.json()
+                    now_utc = datetime.now(timezone.utc)
+                    for p in data.get("results", [])[:15]:
+                        # 判断是否重要：official votes positive > 3 或 is_important 字段
+                        votes  = (p.get("votes") or {}).get("positive", 0)
+                        imp    = p.get("is_important", False) or votes >= 3
+                        # 仅保留 1 小时内 + important
+                        try:
+                            pub   = datetime.fromisoformat(
+                                        p["published_at"].replace("Z", "+00:00"))
+                            age_h = (now_utc - pub).total_seconds() / 3600
+                        except Exception:
+                            age_h = 0
+                        if age_h > 2 and not imp:
+                            continue
+                        pid = str(p["id"])
+                        items[pid] = {
+                            "id":           pid,
+                            "title":        p.get("title", ""),
+                            "url":          p.get("url", ""),
+                            "currencies":   [c["code"] for c in p.get("currencies", [])],
+                            "votes":        votes,
+                            "published_at": p.get("published_at", ""),
+                            "is_important": imp,
+                            "source":       "CryptoPanic",
+                        }
+                    api_ok = True
+                    print(f"  [新闻] CryptoPanic API OK ({endpoint.split('/')[5]})")
+                    break
+            except Exception as e:
+                print(f"  [WARN] CryptoPanic API 失败({endpoint.split('/')[5]}): {e}")
+
+    # ══ 层2：CryptoPanic RSS（API 失败时启用）══════════════════
+    if not api_ok:
+        try:
+            rss_url = "https://cryptopanic.com/news/rss/"
+            r = requests.get(rss_url, proxies=PROXIES, timeout=15,
+                             headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200:
+                for n in _parse_rss_items(r.content, "CryptoPanic-RSS"):
+                    n["is_important"] = True   # RSS 本身已是精选
+                    items[n["id"]] = n
+                print(f"  [新闻] CryptoPanic RSS OK  {len(items)} 条")
+            else:
+                print(f"  [WARN] CryptoPanic RSS 返回 {r.status_code}")
+        except Exception as e:
+            print(f"  [WARN] CryptoPanic RSS 失败: {e}")
+
+    # ══ 层3：行业权威 RSS 补充（始终抓取以增加覆盖度）══════════
+    rss_sources = [
+        ("CoinDesk",       "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+        ("CoinTelegraph",  "https://cointelegraph.com/rss"),
+    ]
+    for name, url in rss_sources:
+        if len(items) >= 10:
+            break
+        try:
+            r = requests.get(url, proxies=PROXIES, timeout=15,
+                             headers={"User-Agent": "Mozilla/5.0"})
+            if r.status_code == 200:
+                parsed = _parse_rss_items(r.content, name)
+                for n in parsed:
+                    if n["id"] not in items:
+                        items[n["id"]] = n
+                print(f"  [新闻] {name} RSS OK  +{len(parsed)} 条")
+            else:
+                print(f"  [WARN] {name} RSS 返回 {r.status_code}")
+        except Exception as e:
+            print(f"  [WARN] {name} RSS 失败: {e}")
+
+    result  = sorted(items.values(), key=lambda x: x["votes"], reverse=True)[:10]
+    imp_cnt = sum(1 for n in result if n["is_important"])
+    print(f"  [新闻] 共获取 {len(result)} 条情报（重要标记:{imp_cnt}）")
+    return result
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 D2：Gemini 新闻深度解读
+# ══════════════════════════════════════════════════════════════
+def gemini_news_analysis(news_items: list[dict]) -> tuple[int, str]:
+    """
+    对突发新闻进行 Gemini 深度解读。
+    返回 (impact_score 0-100, analysis_text)
+    impact_score ≥ NEWS_CRITICAL(85) 时调用方应触发特快通知。
+    """
+    if not news_items or not GEMINI_KEY:
+        return 0, ""
+
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_KEY)
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
+
+        news_ctx = "\n".join(
+            f"  [{i+1}] {'⚠️重要' if n['is_important'] else '🔥热榜'}  "
+            f"{n['title']}  "
+            f"（标的：{', '.join(n['currencies'][:3]) if n['currencies'] else '宏观'}  "
+            f"热度票数：{n['votes']}）"
+            for i, n in enumerate(news_items[:8])
+        )
+
+        prompt = (
+            "你是加密市场顶级新闻分析师，专注于判断新闻对价格的即时冲击力。\n\n"
+            f"【当前突发新闻列表】\n{news_ctx}\n\n"
+            "请对以上新闻进行综合分析，严格按以下格式输出（中文，不加多余说明）：\n\n"
+            "【事件本质】：用一句话说清当前最重要的事件是什么\n"
+            "【市场冲击】：是对大盘(BTC/ETH/SOL 类1)还是热点山寨(类4)的冲击？"
+            "方向是利多还是利空？\n"
+            "【操作建议】：当前是「利好出尽，谨慎追涨」还是「情绪低点，黄金坑买入」？\n"
+            "【影响评分】：XX\n\n"
+            "注：影响评分 0-100，100=极端重大，85+=需立即关注，70-84=值得留意，<70=常规信息。\n"
+            "最后一行必须严格为「【影响评分】：XX」格式，XX 为纯数字。"
+        )
+
+        resp  = model.generate_content(prompt)
+        text  = resp.text.strip()
+
+        # 从最后若干行提取数字评分
+        score = 0
+        for line in reversed(text.splitlines()):
+            line = line.strip()
+            if "影响评分" in line:
+                m = re.search(r"(\d+)", line)
+                if m:
+                    score = min(100, int(m.group(1)))
+                break
+
+        print(f"  [Gemini] 新闻解读完成，影响评分：{score}/100")
+        return score, text
+
+    except Exception as e:
+        print(f"  [WARN] Gemini 新闻解读失败: {e}")
+        return 0, ""
+
+
+# ══════════════════════════════════════════════════════════════
 # 巡检模块 D：Gemini 点位方案生成
 # ══════════════════════════════════════════════════════════════
 def gemini_patrol_audit(
@@ -864,7 +1061,7 @@ def gemini_patrol_audit(
     try:
         import google.generativeai as genai
         genai.configure(api_key=GEMINI_KEY)
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
 
         def fmt_trend(t: dict) -> str:
             p6 = t.get("pct_6h")
@@ -929,6 +1126,9 @@ def build_patrol_report(
     patrol_points : str,
     balance       : dict,
     next_patrol_bj: str,
+    news_items    : list[dict] | None = None,
+    news_analysis : str               = "",
+    news_score    : int               = 0,
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -1020,6 +1220,43 @@ def build_patrol_report(
             "📐 <b>点位方案</b>  暂无 90% 胜率目标，系统保持观望\n"
         )
 
+    # ── 突发情报解读板块 ───────────────────────────────────────
+    news_block = ""
+    if news_items:
+        # 标题列表（最多 5 条，转义 HTML 特殊字符）
+        headline_lines = ""
+        for i, n in enumerate(news_items[:5], 1):
+            tag = "⚠️" if n["is_important"] else "🔥"
+            cur = f"[{'/'.join(n['currencies'][:2])}] " if n["currencies"] else ""
+            headline_lines += (
+                f"  {tag} {cur}"
+                f"<a href=\"{n['url']}\">{_html.escape(n['title'][:60])}"
+                f"{'…' if len(n['title'])>60 else ''}</a>\n"
+            )
+
+        if news_analysis:
+            score_badge = "🚨 Critical" if news_score >= NEWS_CRITICAL else "📋 常规"
+            safe_analysis = _html.escape(news_analysis)
+            analysis_block = (
+                f"\n{score_badge}  <b>影响评分 <code>{news_score}/100</code></b>\n"
+                f"<pre>{safe_analysis}</pre>\n"
+            )
+        else:
+            analysis_block = "\n  <i>Gemini 解读：GEMINI_KEY 未配置或分析失败</i>\n"
+
+        news_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📡 <b>【突发情报解读】CryptoPanic · Gemini 作战分析</b>\n"
+            f"{headline_lines}"
+            f"{analysis_block}"
+        )
+    else:
+        news_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📡 <b>【突发情报解读】</b>  "
+            "暂无重要新闻（CRYPTOPANIC_KEY 未设置或当前无突发事件）\n"
+        )
+
     # ── 系统状态 ───────────────────────────────────────────────
     if balance.get("available"):
         chg    = balance["change_pct"]
@@ -1053,11 +1290,12 @@ def build_patrol_report(
         "🎯 <b>【猎场搜寻】Vol&gt;$50M · AltRank≤20 潜伏区</b>\n"
         f"{hunt_block}"
         f"{points_block}"
+        f"{news_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "⚙️ <b>【系统状态】</b>\n"
         f"{status_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>Sovereign Hunter V4.1 · Binance fapi · LunarCrush · Gemini</i>"
+        "🔗 <i>Sovereign Hunter V4.1 · Binance fapi · LunarCrush · CryptoPanic · Gemini</i>"
     )
 
 
@@ -1123,6 +1361,33 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
             patrol_social,
         )
 
+    # ── 新闻情报模块 ───────────────────────────────────────────
+    print("\n  [巡检] 抓取突发新闻情报（CryptoPanic）...")
+    news_items    = get_news_intel()
+    news_score    = 0
+    news_analysis = ""
+    if news_items:
+        print("  [巡检] Gemini 新闻深度解读...")
+        news_score, news_analysis = gemini_news_analysis(news_items)
+
+        # 影响评分 ≥ 85 → 立即发送特快通知（不等巡检报告）
+        if news_score >= NEWS_CRITICAL:
+            now_bj_ts = (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d %H:%M")
+            top_title = _html.escape(news_items[0]["title"][:80])
+            alert_msg = (
+                "🚨🚨 <b>Sovereign Hunter · 突发特快通知</b> 🚨🚨\n"
+                f"🕐 {now_bj_ts} 北京时间\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"📰 <b>头条：</b>{top_title}\n"
+                f"🔴 <b>Gemini 判定：Critical  影响评分 <code>{news_score}/100</code></b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"<pre>{_html.escape(news_analysis)}</pre>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                "⚠️ <i>以上为 AI 分析，不构成投资建议。请结合盘面自行判断。</i>"
+            )
+            print("  [⚡特快] 影响评分≥85，立即推送特快通知...")
+            send_telegram(alert_msg)
+
     # 账户余额
     print("\n  [巡检] 账户余额查询...")
     balance = get_account_balance()
@@ -1133,12 +1398,15 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
     next_bj_str = f"{next_hour:02d}:00"
 
-    # 构建并推送报告
+    # 构建并推送报告（含新闻板块）
     print("\n  [巡检] 推送巡检报告...")
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
         macro_state, trends_6h, patrol_social,
         patrol_points, balance, next_bj_str,
+        news_items=news_items,
+        news_analysis=news_analysis,
+        news_score=news_score,
     )
     send_telegram(report)
     print("  ✅ 巡检完成")
