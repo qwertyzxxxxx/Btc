@@ -1,0 +1,33 @@
+kind = "web"
+previewPath = "/"
+title = "Sovereign Hunter V5.0"
+version = "1.0.0"
+id = "artifacts/sovereign-hunter"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 22515
+
+[services.development]
+run = "pnpm --filter @workspace/sovereign-hunter run dev"
+
+[services.production]
+
+[services.production.run]
+args = ["python3.11", "radar_probe.py"]
+
+[services.production.run.env]
+PORT = "22515"
+
+[services.production.health.startup]
+path = "/"
+
+[services.env]
+PORT = "22515"
+BASE_PATH = "/"
