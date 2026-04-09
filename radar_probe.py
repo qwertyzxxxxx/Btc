@@ -1,5 +1,5 @@
 """
-Sovereign Hunter V5.1: Iron Law Executor · 宏观猎手
+Sovereign Hunter V6.0: Iron Law Executor · 全资产阿尔法
 ════════════════════════════════════════════════════════════
 铁律执行官 · 静默猎杀 · 影子战绩 · 自动下单 · 永久云端潜伏
 
@@ -112,6 +112,11 @@ STOCK_CRASH_THR = -3.0   # 美股跌超 3% 视为暴跌
 WTI_VOL_THRES   =  3.0   # 原油单日波动 > ±3% → 触发加密仓位风险重测
 WTI_GEO_THRES   =  5.0   # 原油单日暴涨 > +5% → 地缘政治预警 + Telegram 弹窗
 DXY_SURGE_THRES =  0.8   # 美元指数涨幅 > 0.8% → 风险警报
+
+# V6.0 全资产阿尔法 — 多轨研究 + 高共振过滤
+CONFLUENCE_GATE     = 3      # 至少 N 个因子共振才允许 A 级猎杀指令
+V6_WIN_RATE_GATE    = 90     # 综合胜率因子 ≥ 90 才视为 A 级
+FACTOR_WEIGHTS_FILE = "factor_weights.json"   # 动态学习权重持久化文件
 
 # 交易参数
 INITIAL_CAPITAL = 5_000  # USDT
@@ -1360,10 +1365,13 @@ def record_shadow_trade(
     sl          : float,
     score       : int,
     reason      : str = "",
+    factors     : list[str] | None = None,   # V6.0 因子组合记录
+    track       : str = "",                   # V6.0 研究赛道标识
 ) -> None:
     """
     记录一条虚拟订单进影子战绩库。
     只要 Gemini 综合评分 ≥ SNIPER_PUSH_SCORE(75) 就调用此函数。
+    V6.0 新增：factors（因子组合）+ track（赛道）用于动态学习加权。
     """
     trades = _load_shadow_trades()
     trade  = {
@@ -1379,6 +1387,8 @@ def record_shadow_trade(
         "status"      : "open",      # open / tp1 / tp2 / sl / timeout
         "pnl_pct"     : None,
         "closed_at"   : None,
+        "factors"     : factors or [],   # V6.0
+        "track"       : track or "",     # V6.0
     }
     trades.append(trade)
     _save_shadow_trades(trades)
@@ -1496,6 +1506,323 @@ def get_shadow_stats(hours: int = 24) -> dict:
         "avg_pnl"  : round(avg_pnl, 2),
         "open_count": open_n,
     }
+
+
+# ══════════════════════════════════════════════════════════════
+# V6.0 动态因子学习（72h 历史胜率 → 自动加权）
+# ══════════════════════════════════════════════════════════════
+def get_factor_weights_72h() -> dict[str, float]:
+    """
+    扫描过去 72h 已结算影子交易，统计每个因子的真实胜率，
+    返回 factor_name → weight 字典（默认 1.0，胜率高的提升到 1.5，胜率低的降至 0.6）。
+    """
+    trades  = _load_shadow_trades()
+    now_utc = datetime.now(timezone.utc)
+    cutoff  = now_utc.timestamp() - 72 * 3600
+
+    factor_win  : dict[str, int] = {}
+    factor_total: dict[str, int] = {}
+
+    for t in trades:
+        if t["status"] == "open":
+            continue
+        try:
+            closed_ts = datetime.fromisoformat(t["closed_at"]).timestamp()
+        except Exception:
+            continue
+        if closed_ts < cutoff:
+            continue
+
+        is_win = t["status"] in ("tp1", "tp2")
+        for f in t.get("factors", []):
+            factor_total[f] = factor_total.get(f, 0) + 1
+            if is_win:
+                factor_win[f] = factor_win.get(f, 0) + 1
+
+    weights: dict[str, float] = {}
+    for f, total in factor_total.items():
+        if total < 2:
+            weights[f] = 1.0
+            continue
+        wr = factor_win.get(f, 0) / total
+        if wr >= 0.75:
+            weights[f] = 1.5    # 高胜率因子 → 加权
+        elif wr >= 0.50:
+            weights[f] = 1.0    # 中等因子 → 保持
+        else:
+            weights[f] = 0.6    # 低胜率因子 → 降权
+
+    return weights
+
+
+def _factor_score(factors_met: list[str], factors_all: list[str],
+                  weights: dict[str, float]) -> tuple[int, int, float]:
+    """
+    根据动态权重计算加权胜率因子分数。
+    返回 (factors_met_count, factors_total, weighted_score_0_to_100)
+    """
+    total_w = sum(weights.get(f, 1.0) for f in factors_all)
+    met_w   = sum(weights.get(f, 1.0) for f in factors_met)
+    score   = (met_w / total_w * 100) if total_w > 0 else 0.0
+    return len(factors_met), len(factors_all), round(score, 1)
+
+
+# ══════════════════════════════════════════════════════════════
+# V6.0 五轨研究路径 (Multi-Track Research)
+# ══════════════════════════════════════════════════════════════
+def study_mainstream(
+    class1     : list[dict],
+    trends_6h  : dict,
+    macro_mkt  : dict,
+    weights    : dict[str, float],
+) -> dict:
+    """
+    主流币赛道分析 (BTC / ETH / SOL)。
+    5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    """
+    FACTORS = ["btc_up_1pct", "eth_btc_corr", "sol_outperf",
+               "btc_6h_trend", "dxy_weakening"]
+
+    btc = next((x for x in class1 if x["symbol"] == "BTC"), {})
+    eth = next((x for x in class1 if x["symbol"] == "ETH"), {})
+    sol = next((x for x in class1 if x["symbol"] == "SOL"), {})
+    btc_pct = btc.get("pct", 0)
+    eth_pct = eth.get("pct", 0)
+    sol_pct = sol.get("pct", 0)
+    btc_6h  = trends_6h.get("BTC", {}).get("pct_6h") or 0
+    dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+
+    met = []
+    if btc_pct > 1.0:                              met.append("btc_up_1pct")
+    if eth_pct > 0 and abs(eth_pct - btc_pct) < 3: met.append("eth_btc_corr")
+    if sol_pct > eth_pct and sol_pct > 0:           met.append("sol_outperf")
+    if btc_6h > 0.3:                               met.append("btc_6h_trend")
+    if dxy_pct < -DXY_SURGE_THRES:                 met.append("dxy_weakening")
+
+    cnt, total, score = _factor_score(met, FACTORS, weights)
+    grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
+            "B" if cnt >= 2 else "C")
+
+    signal_sym = "BTC/USDT:USDT" if btc_pct >= eth_pct else "ETH/USDT:USDT"
+    return {
+        "track"        : "mainstream",
+        "label"        : "主流 BTC/ETH/SOL",
+        "score"        : score,
+        "factors_met"  : met,
+        "factors_total": total,
+        "grade"        : grade,
+        "signal"       : signal_sym,
+        "is_confluent" : grade == "A",
+        "summary"      : f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%",
+    }
+
+
+def study_alts(
+    patrol_social: list[dict],
+    news_items   : list[dict],
+    gainers      : list[dict],
+    weights      : dict[str, float],
+) -> dict:
+    """
+    山寨币赛道分析（AltRank + 社交 + 新闻 + 热点涨幅）。
+    5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    """
+    FACTORS = ["altrank_hit", "social_dominance", "news_coverage",
+               "sentiment_high", "gainer_vol_ok"]
+
+    best_alt   = next((c for c in patrol_social if c.get("in_ambush")), None)
+    top_gainer = gainers[0] if gainers else {}
+
+    met = []
+    if best_alt:                                              met.append("altrank_hit")
+    if best_alt and best_alt.get("social_dominance", 0) > 2: met.append("social_dominance")
+    if any(kw in " ".join(n.get("title","") for n in news_items[:5]).lower()
+           for kw in ["crypto","bitcoin","altcoin","defi","layer"]):
+                                                              met.append("news_coverage")
+    if best_alt and best_alt.get("sentiment", 0) > 68:       met.append("sentiment_high")
+    if top_gainer.get("volume_usd", 0) > CLASS4_VOL_MIN * 2: met.append("gainer_vol_ok")
+
+    cnt, total, score = _factor_score(met, FACTORS, weights)
+    grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
+            "B" if cnt >= 2 else "C")
+
+    best_sym = best_alt.get("ccxt_symbol", top_gainer.get("ccxt_symbol", "")) if (
+               best_alt or top_gainer) else ""
+    best_pct = best_alt.get("pct", top_gainer.get("pct", 0)) if (
+               best_alt or top_gainer) else 0
+    return {
+        "track"        : "alts",
+        "label"        : "山寨 AltRank",
+        "score"        : score,
+        "factors_met"  : met,
+        "factors_total": total,
+        "grade"        : grade,
+        "signal"       : best_sym,
+        "is_confluent" : grade == "A",
+        "summary"      : (f"{best_alt['symbol']} AltRank#{best_alt['alt_rank']} "
+                          f"{best_pct:+.2f}%") if best_alt else "无 AltRank<30 命中",
+    }
+
+
+def study_oil(
+    macro_mkt : dict,
+    news_items: list[dict],
+    weights   : dict[str, float],
+) -> dict:
+    """
+    原油能源赛道分析（WTI + DXY + 地缘新闻）。
+    4 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    """
+    FACTORS = ["wti_trending", "dxy_inverse", "geo_news_hit", "wti_above_threshold"]
+
+    wti_pct = macro_mkt.get("wti_pct", 0) if macro_mkt else 0
+    dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+    wti_ok  = macro_mkt.get("wti_ok", False) if macro_mkt else False
+
+    geo_news_hit = any(
+        kw in (n.get("title","") + n.get("domain","")).lower()
+        for n in news_items[:10]
+        for kw in _HORMUZ_KEYWORDS
+    )
+
+    met = []
+    if wti_ok and abs(wti_pct) > 1.5:    met.append("wti_trending")
+    if dxy_pct < 0:                       met.append("dxy_inverse")
+    if geo_news_hit:                      met.append("geo_news_hit")
+    if wti_ok and abs(wti_pct) > WTI_VOL_THRES: met.append("wti_above_threshold")
+
+    cnt, total, score = _factor_score(met, FACTORS, weights)
+    grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
+            "B" if cnt >= 2 else "C")
+
+    wti_p = macro_mkt.get("wti_price", 0) if macro_mkt else 0
+    return {
+        "track"        : "oil",
+        "label"        : "原油 WTI/能源",
+        "score"        : score,
+        "factors_met"  : met,
+        "factors_total": total,
+        "grade"        : grade,
+        "signal"       : "WTI/USD (参考)",
+        "is_confluent" : grade == "A",
+        "summary"      : f"WTI ${wti_p:.2f}  {wti_pct:+.2f}%  DXY {dxy_pct:+.2f}%",
+    }
+
+
+def study_stocks(
+    class2      : list[dict],
+    macro_state : dict,
+    weights     : dict[str, float],
+) -> dict:
+    """
+    美股赛道分析（QQQ/SNDK + 宏观共振）。
+    4 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    """
+    FACTORS = ["stock_positive", "multi_stock_up", "no_crash", "macro_resonance"]
+
+    avail  = [x for x in class2 if x.get("available") and x["price"] > 0]
+    s_avg  = macro_state.get("stock_avg_pct", 0)
+    s_min  = macro_state.get("stock_min_pct", 0)
+    is_res = macro_state.get("is_resonance", False)
+
+    met = []
+    if s_avg > 0.3:                             met.append("stock_positive")
+    if len([x for x in avail if x["pct"] > 0]) >= 2: met.append("multi_stock_up")
+    if s_min > STOCK_CRASH_THR:                 met.append("no_crash")
+    if is_res:                                  met.append("macro_resonance")
+
+    cnt, total, score = _factor_score(met, FACTORS, weights)
+    grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
+            "B" if cnt >= 2 else "C")
+
+    best_stock = max(avail, key=lambda x: x["pct"]) if avail else {}
+    return {
+        "track"        : "stocks",
+        "label"        : "美股 QQQ/SNDK",
+        "score"        : score,
+        "factors_met"  : met,
+        "factors_total": total,
+        "grade"        : grade,
+        "signal"       : best_stock.get("ccxt_symbol", ""),
+        "is_confluent" : grade == "A",
+        "summary"      : f"股指均值 {s_avg:+.2f}%  最弱 {s_min:+.2f}%  共振={'✓' if is_res else '✗'}",
+    }
+
+
+def study_gold(
+    class3      : dict,
+    macro_state : dict,
+    macro_mkt   : dict,
+    weights     : dict[str, float],
+) -> dict:
+    """
+    黄金赛道分析（XAUT/PAXG + 宏观对冲逻辑）。
+    4 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    """
+    FACTORS = ["gold_up", "dxy_weak_gold", "gold_btc_corr", "gold_vol_ok"]
+
+    gold_pct  = class3.get("pct", 0)
+    gold_vol  = class3.get("volume_usd", 0)
+    gold_avail= class3.get("available", False)
+    btc_pct   = macro_state.get("btc_pct", 0)
+    dxy_pct   = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+
+    met = []
+    if gold_pct > GOLD_UP_THRES:               met.append("gold_up")
+    if dxy_pct < -DXY_SURGE_THRES:             met.append("dxy_weak_gold")
+    if gold_pct > 0 and btc_pct > 0:           met.append("gold_btc_corr")
+    if gold_avail and gold_vol > 5_000_000:    met.append("gold_vol_ok")
+
+    cnt, total, score = _factor_score(met, FACTORS, weights)
+    grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
+            "B" if cnt >= 2 else "C")
+
+    gold_sym  = class3.get("symbol", "XAUT")
+    gold_price= class3.get("price", 0)
+    return {
+        "track"        : "gold",
+        "label"        : f"黄金 {gold_sym}",
+        "score"        : score,
+        "factors_met"  : met,
+        "factors_total": total,
+        "grade"        : grade,
+        "signal"       : class3.get("ccxt_symbol", "XAUT/USDT:USDT"),
+        "is_confluent" : grade == "A",
+        "summary"      : f"{gold_sym} ${gold_price:,.0f}  {gold_pct:+.2f}%  "
+                         f"DXY {dxy_pct:+.2f}%",
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# V6.0 高共振过滤器（90% 胜率硬关卡）
+# ══════════════════════════════════════════════════════════════
+def high_confluence_filter(tracks: list[dict]) -> list[dict]:
+    """
+    从五轨研究结果中筛选 A 级信号：
+    必须同时满足：
+      ① 因子共振数 ≥ CONFLUENCE_GATE (3)
+      ② 加权胜率分 ≥ V6_WIN_RATE_GATE (90)
+    单一维度波动（如只有涨幅）直接判定为噪音。
+    """
+    return [t for t in tracks if t["is_confluent"]]
+
+
+def build_confluence_summary(tracks: list[dict]) -> str:
+    """
+    构建五轨胜率仪表盘文案（用于实战简报）。
+    """
+    grade_icon = {"A": "🔴 A级", "B": "🟡 B级", "C": "⚫ C级"}
+    lines = []
+    for t in tracks:
+        bar_n = int(t["score"] / 20)
+        bar   = "█" * bar_n + "░" * (5 - bar_n)
+        gi    = grade_icon.get(t["grade"], "⚫")
+        lines.append(
+            f"  {gi} <b>{t['label']}</b>  [{bar}] <code>{t['score']:.0f}%</code>  "
+            f"因子 {t['factors_met']}/{t['factors_total']}\n"
+            f"    <i>{t['summary']}</i>\n"
+        )
+    return "".join(lines)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2046,6 +2373,8 @@ def build_patrol_report(
     macro_mkt         : dict | None       = None,
     geo_analysis      : str               = "",
     risk_recheck_block: str               = "",
+    a_grade_block     : str               = "",   # V6.0 A 级信号板块
+    confluence_block  : str               = "",   # V6.0 五轨仪表盘
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -2280,8 +2609,10 @@ def build_patrol_report(
             )
 
     return (
-        "📊 <b>Sovereign Hunter V5.1 · 宏观猎手 · 实战简报</b>\n"
+        "📊 <b>Sovereign Hunter V6.0 · 全资产阿尔法 · 实战简报</b>\n"
         f"{ts}\n"
+        f"{a_grade_block}"
+        f"{confluence_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "🌡️ <b>【大盘体感】BTC / ETH / SOL</b>\n"
         f"{feel_block}"
@@ -2301,17 +2632,20 @@ def build_patrol_report(
         "⚙️ <b>【账户状态】</b>\n"
         f"{status_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>V5.1 宏观猎手 · 全球宏观收割机 · 影子战绩持续验证</i>"
+        "🔗 <i>V6.0 全资产阿尔法 · 科学冷酷 · 收割市场非理性</i>"
     )
 
 
 # ══════════════════════════════════════════════════════════════
-# 运行巡检（强制执行，不受宏观共振限制）
+# V6.0 运行巡检（五轨研究 + 90% 硬关卡 + 静默等待协议）
 # ══════════════════════════════════════════════════════════════
 def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     """
-    6 小时定时巡检：强制扫描，不受波动触发器限制。
-    发送《6小时大盘及点位巡检报告》。
+    V6.0 六小时定时巡检：
+    ① 五轨研究路径独立评分
+    ② 90% 胜率硬关卡过滤
+    ③ 无 A 级信号 → 静默等待模式（极简 Telegram）
+    ④ 有 A 级信号 → 全量实战简报 + 猎杀指令
     """
     print("  → 重新加载市场列表...")
     try:
@@ -2321,103 +2655,80 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
 
     markets = exchange.markets
 
-    # 类1
-    print("\n  [巡检] 类1 压舱石...")
+    # ── 基础数据采集 ──────────────────────────────────────────
+    print("\n  [V6] 数据采集：五猎场...")
     class1 = get_class1(exchange)
-
-    # 类2
-    print("\n  [巡检] 类2 美股科技...")
     class2 = get_class2(exchange, markets)
-
-    # 类3
-    print("\n  [巡检] 类3 黄金...")
     class3 = get_class3(exchange, markets)
-
-    # 类4（流动性过滤）
-    print("\n  [巡检] 类4 热点猎场...")
     gainers, _ = get_class4(exchange)
-
-    # 宏观共振状态（仅计算，不作为门控）
     _, macro_state = check_macro_resonance(class1, class2, class3)
 
-    # 6h OHLCV 趋势
-    print("\n  [巡检] 6小时趋势分析...")
+    # 6h 趋势
     trends_6h: dict[str, dict] = {}
     for sym_full, key in [("BTC/USDT:USDT", "BTC"),
                            ("ETH/USDT:USDT", "ETH"),
                            ("SOL/USDT:USDT", "SOL")]:
         trends_6h[key] = get_6h_trend(exchange, sym_full)
-        t6 = trends_6h[key].get("pct_6h")
-        print(f"    {key} 6h: {f'{t6:+.2f}%' if t6 is not None else 'N/A'}")
 
-    # 社交扫描（AltRank < 30，Top10 — 压力测试模式）
-    print("\n  [巡检] 社交 Alpha 扫描（AltRank<30，涨幅榜Top10）...")
-    patrol_social = get_patrol_social(gainers[:10])
-    ambush_count  = sum(1 for c in patrol_social if c.get("in_ambush"))
-    print(f"    潜伏区命中：{ambush_count} 个（AltRank<30门槛）")
-
-    # Gemini 点位方案（强制输出 — 无视共振，只要有候选即触发）
-    patrol_points = ""
-    if patrol_social:
-        print("\n  [巡检] Gemini 点位方案生成（强制模式，忽略宏观共振）...")
-        patrol_points = gemini_patrol_audit(
-            trends_6h,
-            class3.get("pct", 0),
-            macro_state["stock_avg_pct"],
-            patrol_social,
-        )
-    else:
-        print("\n  [巡检] 无社交候选，跳过 Gemini 点位方案")
-
-    # ── V5.1 宏观市场：WTI 原油 + DXY 美元指数 ────────────────────
-    print("\n  [V5.1] 宏观市场扫描（WTI原油 + DXY美元指数）...")
+    # 宏观市场
+    print("\n  [V6] 宏观市场扫描（WTI + DXY）...")
     macro_mkt = get_macro_market()
-    macro_state["wti_price"]    = macro_mkt["wti_price"]
-    macro_state["wti_pct"]      = macro_mkt["wti_pct"]
-    macro_state["wti_ok"]       = macro_mkt["wti_ok"]
-    macro_state["dxy_price"]    = macro_mkt["dxy_price"]
-    macro_state["dxy_pct"]      = macro_mkt["dxy_pct"]
-    macro_state["dxy_ok"]       = macro_mkt["dxy_ok"]
-    macro_state["geo_alert"]    = macro_mkt["geo_alert"]
-    macro_state["risk_recheck"] = macro_mkt["risk_recheck"]
+    macro_state.update({k: macro_mkt[k] for k in macro_mkt})
 
-    # ── 新闻情报模块（严禁死等共振！先抓新闻）──────────────────
-    print("\n  [巡检] 抓取突发新闻情报（CryptoPanic v2）...")
+    # 新闻情报
+    print("\n  [V6] 新闻情报采集...")
     news_items    = get_news_intel()
     news_score    = 0
     news_analysis = ""
     news_force_pick = ""
     if news_items:
-        print("  [巡检] Gemini 新闻深度解读...")
         news_score, news_analysis = gemini_news_analysis(news_items)
-
-        # ① 影响评分 ≥ 85 → 触发分级猎杀
         if news_score >= NEWS_CRITICAL:
-            print("  [⚡狙击] 评分≥85，启动分级猎杀逻辑...")
+            print("  [⚡狙击] 评分≥85，启动分级猎杀...")
             sniper_news_trigger(exchange, news_items, news_score, news_analysis)
-        else:
-            print(f"  [新闻] 评分 {news_score}/100，低于{NEWS_CRITICAL}触发线")
-
-        # ② 无论评分高低，强制新闻精选推演（老板要看实战效果）
-        print("  [巡检] Gemini 新闻精选推演（强制模式）...")
         news_force_pick = gemini_force_news_pick(news_items)
 
-    # ── V5.1 地缘政治审计（霍尔木兹专项）─────────────────────────
-    geo_analysis = ""
-    if macro_mkt["wti_ok"]:
-        print("\n  [V5.1] 地缘政治影响审计（霍尔木兹专项）...")
-        geo_analysis = gemini_geopolitical_audit(
-            macro_mkt["wti_pct"],
-            macro_mkt["dxy_pct"],
-            news_items,
-        )
+    # 社交 Alpha
+    print("\n  [V6] 社交 Alpha 扫描...")
+    patrol_social = get_patrol_social(gainers[:10])
 
-    # ── V5.1 原油暴涨地缘预警弹窗（独立推送，先于简报）──────────
-    if macro_mkt["geo_alert"]:
-        print(f"\n  [⚠️ 地缘预警] WTI 暴涨 {macro_mkt['wti_pct']:+.2f}% — 发送预警弹窗...")
-        wti_p   = macro_mkt["wti_price"]
-        wti_pct = macro_mkt["wti_pct"]
-        dxy_pct = macro_mkt["dxy_pct"]
+    # ── V6.0 动态因子权重（72h 学习）─────────────────────────
+    print("\n  [V6] 加载 72h 动态因子权重...")
+    weights = get_factor_weights_72h()
+    if weights:
+        top_w = sorted(weights.items(), key=lambda x: -x[1])[:3]
+        print(f"    高权重因子: {[(f, w) for f, w in top_w]}")
+    else:
+        print("    权重库为空（初始均等 1.0）")
+
+    # ── V6.0 五轨独立评分 ─────────────────────────────────────
+    print("\n  [V6] 五轨研究路径评分...")
+    t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights)
+    t_alts   = study_alts(patrol_social, news_items, gainers, weights)
+    t_oil    = study_oil(macro_mkt, news_items, weights)
+    t_stocks = study_stocks(class2, macro_state, weights)
+    t_gold   = study_gold(class3, macro_state, macro_mkt, weights)
+    all_tracks = [t_main, t_alts, t_oil, t_stocks, t_gold]
+
+    for t in all_tracks:
+        grade_badge = "🔴 A级" if t["grade"]=="A" else ("🟡 B级" if t["grade"]=="B" else "⚫ C级")
+        print(f"    [{grade_badge}] {t['label']:16s} 因子{t['factors_met']}/{t['factors_total']} "
+              f"加权分={t['score']:.0f}%  共振={'✅' if t['is_confluent'] else '✗'}")
+
+    # ── V6.0 高共振过滤器（90% 硬关卡）──────────────────────
+    a_grade_tracks = high_confluence_filter(all_tracks)
+    print(f"\n  [V6] 高共振过滤结果：{len(a_grade_tracks)} 条 A 级信号 "
+          f"（门槛：因子≥{CONFLUENCE_GATE} + 加权分≥{V6_WIN_RATE_GATE}）")
+
+    # ── 地缘政治预警（WTI 暴涨 → 独立推送）──────────────────
+    geo_analysis = ""
+    if macro_mkt.get("wti_ok"):
+        geo_analysis = gemini_geopolitical_audit(
+            macro_mkt["wti_pct"], macro_mkt["dxy_pct"], news_items)
+
+    if macro_mkt.get("geo_alert"):
+        wti_p, wti_pct, dxy_pct = (macro_mkt["wti_price"],
+                                    macro_mkt["wti_pct"], macro_mkt["dxy_pct"])
         now_bj_str = (datetime.now(timezone.utc) + WITA).strftime("%Y-%m-%d %H:%M")
         geo_alert_msg = (
             f"⚠️ <b>宏观环境突变 — 地缘政治预警</b>\n"
@@ -2428,42 +2739,101 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
             f"⏰ {now_bj_str} 北京时间\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"🚨 <b>建议止盈/平仓高杠杆加密货币仓位，切换至避险/能源赛道。</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         )
         if geo_analysis:
             import html as _html2
             geo_alert_msg += (
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🌐 <b>Gemini 地缘分析</b>\n"
                 f"<pre>{_html2.escape(geo_analysis)}</pre>\n"
             )
-        geo_alert_msg += "🔗 <i>V5.1 宏观猎手 · 全球宏观收割机</i>"
+        geo_alert_msg += "🔗 <i>V6.0 全资产阿尔法 · 宏观收割机</i>"
         send_telegram(geo_alert_msg)
 
-    # ── V5.1 加密风险重测（WTI 波动 > 3%，非暴涨情形）────────────
+    # ── 风险重测板块 ──────────────────────────────────────────
     risk_recheck_block = ""
-    if macro_mkt["risk_recheck"] and not macro_mkt["geo_alert"]:
+    if macro_mkt.get("risk_recheck") and not macro_mkt.get("geo_alert"):
         risk_recheck_block = _crypto_risk_recheck(class1, macro_mkt)
-        print(f"  [V5.1] 加密风险重测已触发，注入简报")
 
-    # 账户余额
-    print("\n  [巡检] 账户余额查询...")
+    # ── 账户余额 + 影子战绩结算 ──────────────────────────────
     balance = get_account_balance()
-
-    # 计算下次巡检时间
     now_bj      = datetime.now(timezone.utc) + WITA
     patrol_hrs  = sorted(PATROL_HOURS)
     next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
     next_bj_str = f"{next_hour:02d}:00"
 
-    # ── V5.1 影子战绩结算（每次巡检顺带结算一次）────────────────
     print("\n  [影子] 影子战绩结算...")
     settled_n = check_shadow_trades(exchange)
-    print(f"    本次结算 {settled_n} 条")
     shadow_stats = get_shadow_stats(hours=24)
     print(f"    24h 胜率 {shadow_stats['win_rate']:.1f}%  平均盈亏 {shadow_stats['avg_pnl']:+.2f}%")
 
-    # 构建并推送【实战简报】（V5.1 极简协议，仅两类消息之一）
-    print("\n  [巡检] 推送实战简报...")
+    # ══════════════════════════════════════════════════════════
+    # V6.0 静默等待协议：无 A 级信号 → 极简报告
+    # ══════════════════════════════════════════════════════════
+    if not a_grade_tracks:
+        print("\n  [V6] 无 A 级信号 → 静默等待模式，推送极简简报")
+        now_bj_ts = now_bj.strftime("%Y-%m-%d %H:%M")
+        top_scores = sorted(all_tracks, key=lambda x: -x["score"])
+
+        # Gemini 点位方案（静默模式下省略）
+        patrol_points = ""
+
+        quiet_report = (
+            f"📊 <b>Sovereign Hunter V6.0 · 全资产阿尔法 · 实战简报</b>\n"
+            f"🕐 {now_bj_ts} 北京时间\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"😶 <b>当前全市场处于低胜率噪音区，系统保持空仓潜伏。</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"📉 <b>五轨胜率仪表盘</b>（90% 关卡未达标）\n"
+            f"{build_confluence_summary(all_tracks)}"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        )
+        if shadow_stats and shadow_stats.get("total", 0) > 0:
+            s = shadow_stats
+            quiet_report += (
+                f"📈 影子战绩 24h：胜率 <code>{s['win_rate']:.1f}%</code>  "
+                f"盈亏 <code>{s['avg_pnl']:+.2f}%</code>  "
+                f"信号 <code>{s['total']}</code> 条\n"
+            )
+        quiet_report += (
+            f"⏰ 下次巡检：<b>{next_bj_str}</b> 北京时间\n"
+            f"🔗 <i>V6.0 · 冷酷等待，等猎物自投罗网</i>"
+        )
+        send_telegram(quiet_report)
+        print("  ✅ 巡检完成（静默模式）")
+        return
+
+    # ══════════════════════════════════════════════════════════
+    # V6.0 有 A 级信号 → 全量实战简报
+    # ══════════════════════════════════════════════════════════
+    print(f"\n  [V6] 检测到 {len(a_grade_tracks)} 条 A 级信号！生成全量实战简报...")
+
+    # Gemini 点位方案（仅在有 A 级信号时运行）
+    patrol_points = ""
+    if patrol_social:
+        patrol_points = gemini_patrol_audit(
+            trends_6h, class3.get("pct", 0),
+            macro_state["stock_avg_pct"], patrol_social,
+        )
+
+    # 构建 A 级信号板块
+    a_grade_block = (
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🔴 <b>【A 级猎杀信号】高共振确认（{len(a_grade_tracks)} 赛道达标）</b>\n"
+    )
+    for t in a_grade_tracks:
+        a_grade_block += (
+            f"  ✅ <b>{t['label']}</b>  加权分 <code>{t['score']:.0f}%</code>  "
+            f"因子 {t['factors_met']}/{t['factors_total']}\n"
+            f"    {t['summary']}\n"
+        )
+
+    confluence_block = (
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📊 <b>【五轨胜率仪表盘】</b>\n"
+        f"{build_confluence_summary(all_tracks)}"
+    )
+
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
         macro_state, trends_6h, patrol_social,
@@ -2476,9 +2846,11 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         macro_mkt=macro_mkt,
         geo_analysis=geo_analysis,
         risk_recheck_block=risk_recheck_block,
+        a_grade_block=a_grade_block,
+        confluence_block=confluence_block,
     )
     send_telegram(report)
-    print("  ✅ 巡检完成")
+    print("  ✅ 巡检完成（A 级信号模式）")
 
 
 # ══════════════════════════════════════════════════════════════
