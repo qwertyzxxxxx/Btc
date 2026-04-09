@@ -105,7 +105,8 @@ TRADE_PCT       = 0.10
 LEVERAGE        = 5
 SCORE_AUTO      = 95     # ≥95 → 自动下单
 SCORE_ALERT     = 85     # 85-94 → 高价值提醒
-NEWS_CRITICAL   = 85     # 新闻影响评分 ≥85 → 立即特快推送
+NEWS_CRITICAL   = 85     # 新闻影响评分 ≥85 → 触发狙击逻辑
+SNIPER_PUSH_SCORE = 75   # 单币综合评分 ≥75 → 推送 A级作战方案（7.5成胜率门槛）
 
 # 时区
 WITA         = timedelta(hours=8)   # 巴厘岛 / 北京时间 UTC+8
@@ -791,11 +792,11 @@ def get_account_balance() -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
-# 巡检模块 C：宽松社交扫描（AltRank < 20）
+# 巡检模块 C：宽松社交扫描（AltRank < 30，Top10）
 # ══════════════════════════════════════════════════════════════
-def get_patrol_social(gainers_top5: list[dict]) -> list[dict]:
+def get_patrol_social(gainers_top10: list[dict]) -> list[dict]:
     """
-    与 get_social_alpha 类似，但阈值放宽为 AltRank < 20（潜伏区）。
+    与 get_social_alpha 类似，但阈值放宽为 AltRank < 30（潜伏区），覆盖涨幅榜 Top10。
     只需 Sentiment > 0 即计入候选，不强制 is_alpha。
     """
     if not LUNAR_KEY:
@@ -805,7 +806,7 @@ def get_patrol_social(gainers_top5: list[dict]) -> list[dict]:
     headers  = {"Authorization": f"Bearer {LUNAR_KEY}"}
     results: list[dict] = []
 
-    for coin_data in gainers_top5:
+    for coin_data in gainers_top10:
         symbol = coin_data["symbol"]
         slug   = _LUNAR_SLUG.get(symbol, symbol.lower())
         try:
@@ -825,7 +826,7 @@ def get_patrol_social(gainers_top5: list[dict]) -> list[dict]:
             sent = float(raw.get("sentiment")        or 0)
             gal  = float(raw.get("galaxy_score")     or 0)
 
-            in_ambush = (rank < 20) and (sent > 0)   # 潜伏区条件
+            in_ambush = (rank < 30) and (sent > 0)   # 潜伏区条件（放宽至30）
             tag       = "🎯 潜伏区" if in_ambush else ""
             print(f"  {symbol}: AltRank=#{rank}  Sent={sent:.1f}  "
                   f"SocDom={dom:.2f}%  {tag}")
@@ -1286,8 +1287,8 @@ def sniper_news_trigger(
         print(f"  [狙击] 生成 A级作战方案: {sym}...")
         score, plan = gemini_sniper_audit(imp_news, sym, price, depth)
 
-        if score < NEWS_CRITICAL:
-            print(f"  [狙击] {sym} 综合评分 {score} < {NEWS_CRITICAL}，跳过推送")
+        if score < SNIPER_PUSH_SCORE:
+            print(f"  [狙击] {sym} 综合评分 {score} < {SNIPER_PUSH_SCORE}（7.5成门槛），跳过推送")
             continue
 
         # ── 推送 A 级作战方案 ────────────────────────────────
@@ -1326,8 +1327,9 @@ def gemini_patrol_audit(
     基于 6h 宏观趋势 + 潜伏区候选，生成入场/止损/止盈方案。
     无候选或无 GEMINI_KEY 时返回空字符串。
     """
-    ambush = [c for c in candidates if c.get("in_ambush")]
-    if not ambush or not GEMINI_KEY:
+    # 强制扫描：取所有候选（不仅限 in_ambush），按 AltRank 升序排列
+    all_cands = sorted(candidates, key=lambda c: c.get("alt_rank", 9999))
+    if not all_cands or not GEMINI_KEY:
         return ""
 
     try:
@@ -1356,30 +1358,81 @@ def gemini_patrol_audit(
             f"24h涨幅 {c['pct']:+.2f}%，"
             f"Vol {_vol(c['volume_usd'])}，"
             f"AltRank #{c['alt_rank']}，Sentiment {c['sentiment']:.1f}"
-            for c in ambush
+            for c in all_cands
         )
 
         prompt = (
-            "你是顶级加密量化交易员，擅长设计高胜率的短线点位方案。\n\n"
+            "你是顶级加密量化交易员，擅长在任何市场环境下找到可执行点位。\n\n"
             f"【过去6小时宏观环境】\n{macro_ctx}\n\n"
-            f"【潜伏区候选（AltRank<20, Sentiment>0）】\n{coins_ctx}\n\n"
-            "请对每个候选币种，输出以下格式（中文）：\n\n"
-            "【SYMBOL】\n"
-            "  胜率判断：XX%（1-2句理由）\n"
-            "  入场区间：$X.XX ~ $X.XX（说明入场逻辑）\n"
+            f"【类4涨幅榜候选（AltRank<30，Vol>$50M）】\n{coins_ctx}\n\n"
+            "⚠️ 强制要求：即使市场未共振，你也必须从上述候选中选出至少2个"
+            "最具潜力的标的（允许高风险机会），输出以下格式（中文）：\n\n"
+            "【SYMBOL】  ⚡ 胜率评级：XX%  风险等级：低/中/高\n"
+            "  入场区间：$X.XX ~ $X.XX（说明触发条件）\n"
             "  止损位：$X.XX（-X%，理由）\n"
             "  止盈位1：$X.XX（+X%）  止盈位2：$X.XX（+X%）\n"
+            "  关键催化：1-2句（什么因素会驱动上涨）\n"
             "  风险提示：1句\n\n"
-            "若无90%胜率机会，直接输出：【暂无高胜率点位，建议等待下一个6小时窗口】\n"
-            "不要输出任何额外说明。"
+            "胜率≥75%视为可执行。若某标的胜率<60%但有催化潜力，标注"
+            "「⚠️ 高风险机会」后仍需列出。不要输出任何额外说明。"
         )
 
         resp = model.generate_content(prompt)
-        print(f"  [Gemini] 巡检点位方案已生成")
+        print(f"  [Gemini] 巡检点位方案已生成（强制输出模式）")
         return resp.text.strip()
 
     except Exception as e:
         print(f"  [WARN] Gemini 巡检审计失败: {e}")
+        return ""
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 D2：新闻强制精选 — 不管共振，Gemini 必须选出最可能异动的标的
+# ══════════════════════════════════════════════════════════════
+def gemini_force_news_pick(news_items: list[dict]) -> str:
+    """
+    强制 Gemini 从新闻列表里选出「最可能在未来 4-12 小时发生异动」的标的，
+    并给出完整入场 / 止损 / 止盈推演。
+    不需要满足任何共振条件，不得以「市场不明朗」为由拒绝回答。
+    """
+    if not GEMINI_KEY or not news_items:
+        return ""
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_KEY)
+        model = genai.GenerativeModel("gemini-2.5-flash-lite")
+
+        news_ctx = "\n".join(
+            f"  {i+1}. [{'/'.join(n['currencies'][:2]) if n['currencies'] else '综合'}] "
+            f"{'⚠️' if n['is_important'] else '🔥'} {n['title']}"
+            for i, n in enumerate(news_items[:10])
+        )
+
+        prompt = (
+            "你是全球最顶级的加密新闻驱动交易猎手，专门从突发新闻里找出短期异动机会。\n\n"
+            f"【当前 CryptoPanic 最新情报（{len(news_items)} 条）】\n{news_ctx}\n\n"
+            "⚠️ 强制任务：你必须从上述新闻中，选出「最可能在未来 4-12 小时发生明显异动」"
+            "的 1 个核心标的，进行完整推演。\n"
+            "禁止回答「市场不明朗」「建议等待」等回避性答案。哪怕是高风险机会也要分析。\n\n"
+            "输出格式（严格按以下中文格式）：\n\n"
+            "【精选标的】：SYMBOL\n"
+            "【触发新闻】：（引用最相关的那条新闻标题）\n"
+            "【异动逻辑】：（2-3句，解释为什么这条新闻会驱动价格）\n"
+            "【胜率评估】：XX%  风险等级：低/中/高\n"
+            "【入场区间】：$X.XX ~ $X.XX（说明最佳入场时机）\n"
+            "【止损位】：$X.XX（-X%，被证伪的信号是什么）\n"
+            "【止盈位1】：$X.XX（+X%）  【止盈位2】：$X.XX（+X%）\n"
+            "【操作窗口】：预计在未来 X-X 小时内有效\n"
+            "【风险提示】：（1句，最大的做错场景）\n"
+        )
+
+        resp = model.generate_content(prompt)
+        result = resp.text.strip()
+        print(f"  [Gemini] 新闻精选推演完成")
+        return result
+
+    except Exception as e:
+        print(f"  [WARN] Gemini 新闻精选失败: {e}")
         return ""
 
 
@@ -1398,9 +1451,10 @@ def build_patrol_report(
     patrol_points : str,
     balance       : dict,
     next_patrol_bj: str,
-    news_items    : list[dict] | None = None,
-    news_analysis : str               = "",
-    news_score    : int               = 0,
+    news_items      : list[dict] | None = None,
+    news_analysis   : str               = "",
+    news_score      : int               = 0,
+    news_force_pick : str               = "",
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -1474,7 +1528,7 @@ def build_patrol_report(
                 f"SocDom <code>{c['social_dominance']:.2f}%</code>\n"
             )
     elif patrol_social:
-        hunt_block = "  当前涨幅榜 Top5 均不在潜伏区（AltRank ≥ 20 或 Sentiment ≤ 0）\n"
+        hunt_block = "  当前涨幅榜 Top10 均不在潜伏区（AltRank ≥ 30 或 Sentiment ≤ 0）\n"
     else:
         hunt_block = "  LunarCrush 扫描未运行（LUNAR_KEY 未设置或暂时不可用）\n"
 
@@ -1483,14 +1537,25 @@ def build_patrol_report(
         safe_points = _html.escape(patrol_points)
         points_block = (
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "📐 <b>高胜率点位方案（Gemini 生成）</b>\n"
+            "📐 <b>点位方案（强制输出 · ≥75%胜率门槛 · Gemini生成）</b>\n"
             f"<pre>{safe_points}</pre>\n"
         )
     else:
         points_block = (
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            "📐 <b>点位方案</b>  暂无 90% 胜率目标，系统保持观望\n"
+            "📐 <b>点位方案</b>  LunarCrush 无候选数据，暂跳过\n"
         )
+
+    # ── 新闻精选推演板块 ───────────────────────────────────────
+    if news_force_pick:
+        safe_pick = _html.escape(news_force_pick)
+        news_pick_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "🔬 <b>【新闻精选推演】Gemini 强制选出最可能异动标的</b>\n"
+            f"<pre>{safe_pick}</pre>\n"
+        )
+    else:
+        news_pick_block = ""
 
     # ── 突发情报解读板块 ───────────────────────────────────────
     news_block = ""
@@ -1559,9 +1624,10 @@ def build_patrol_report(
         f"{macro_block}"
         f"{resonance_conclusion}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🎯 <b>【猎场搜寻】Vol&gt;$50M · AltRank≤20 潜伏区</b>\n"
+        "🎯 <b>【猎场搜寻】Vol&gt;$50M · AltRank≤30 · Top10 涨幅榜</b>\n"
         f"{hunt_block}"
         f"{points_block}"
+        f"{news_pick_block}"
         f"{news_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "⚙️ <b>【系统状态】</b>\n"
@@ -1616,38 +1682,45 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         t6 = trends_6h[key].get("pct_6h")
         print(f"    {key} 6h: {f'{t6:+.2f}%' if t6 is not None else 'N/A'}")
 
-    # 社交扫描（AltRank < 20，Top5）
-    print("\n  [巡检] 社交 Alpha 扫描（AltRank<20）...")
-    patrol_social = get_patrol_social(gainers[:5])
+    # 社交扫描（AltRank < 30，Top10 — 压力测试模式）
+    print("\n  [巡检] 社交 Alpha 扫描（AltRank<30，涨幅榜Top10）...")
+    patrol_social = get_patrol_social(gainers[:10])
     ambush_count  = sum(1 for c in patrol_social if c.get("in_ambush"))
-    print(f"    潜伏区命中：{ambush_count} 个")
+    print(f"    潜伏区命中：{ambush_count} 个（AltRank<30门槛）")
 
-    # Gemini 点位方案（有潜伏区候选才触发）
+    # Gemini 点位方案（强制输出 — 无视共振，只要有候选即触发）
     patrol_points = ""
-    if ambush_count:
-        print("\n  [巡检] Gemini 点位方案生成...")
+    if patrol_social:
+        print("\n  [巡检] Gemini 点位方案生成（强制模式，忽略宏观共振）...")
         patrol_points = gemini_patrol_audit(
             trends_6h,
             class3.get("pct", 0),
             macro_state["stock_avg_pct"],
             patrol_social,
         )
+    else:
+        print("\n  [巡检] 无社交候选，跳过 Gemini 点位方案")
 
     # ── 新闻情报模块（严禁死等共振！先抓新闻）──────────────────
     print("\n  [巡检] 抓取突发新闻情报（CryptoPanic v2）...")
     news_items    = get_news_intel()
     news_score    = 0
     news_analysis = ""
+    news_force_pick = ""
     if news_items:
         print("  [巡检] Gemini 新闻深度解读...")
         news_score, news_analysis = gemini_news_analysis(news_items)
 
-        # ① 影响评分 ≥ 85 + 存在 Important 利好 → 触发分级猎杀
+        # ① 影响评分 ≥ 85 → 触发分级猎杀
         if news_score >= NEWS_CRITICAL:
             print("  [⚡狙击] 评分≥85，启动分级猎杀逻辑...")
             sniper_news_trigger(exchange, news_items, news_score, news_analysis)
         else:
-            print(f"  [新闻] 评分 {news_score}/100，低于触发阈值，写入简报")
+            print(f"  [新闻] 评分 {news_score}/100，低于{NEWS_CRITICAL}触发线")
+
+        # ② 无论评分高低，强制新闻精选推演（老板要看实战效果）
+        print("  [巡检] Gemini 新闻精选推演（强制模式）...")
+        news_force_pick = gemini_force_news_pick(news_items)
 
     # 账户余额
     print("\n  [巡检] 账户余额查询...")
@@ -1659,7 +1732,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
     next_bj_str = f"{next_hour:02d}:00"
 
-    # 构建并推送报告（含新闻板块）
+    # 构建并推送报告（含新闻板块 + 强制精选）
     print("\n  [巡检] 推送巡检报告...")
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
@@ -1668,6 +1741,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         news_items=news_items,
         news_analysis=news_analysis,
         news_score=news_score,
+        news_force_pick=news_force_pick,
     )
     send_telegram(report)
     print("  ✅ 巡检完成")
