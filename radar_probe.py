@@ -118,6 +118,15 @@ CONFLUENCE_GATE     = 3      # 至少 N 个因子共振才允许 A 级猎杀指�
 V6_WIN_RATE_GATE    = 90     # 综合胜率因子 ≥ 90 才视为 A 级
 FACTOR_WEIGHTS_FILE = "factor_weights.json"   # 动态学习权重持久化文件
 
+# V7.0 主权 AI 对冲
+JANITOR_INTERVAL_MIN  = 30     # 清道夫协议每 30 分钟重测持仓
+JANITOR_SCORE_ALERT   = 70     # 持仓评分跌破此值 + 浮亏 → 强制平仓建议
+WHALE_THRESHOLD_USDT  = 50_000 # 巨鲸扫描：单笔成交额 > $50k USDT
+KELLY_WIN_FLOOR       = 0.40   # 凯利公式最低胜率假设（保守底线）
+VAS_MIN_PCT           = 0.05   # 动态仓位：最低 5% 本金
+VAS_MAX_PCT           = 0.20   # 动态仓位：最高 20% 本金
+MTF_PENALTY           = 15     # 多周期趋势未对齐时强制扣分
+
 # 交易参数
 INITIAL_CAPITAL = 5_000  # USDT
 TRADE_PCT       = 0.10
@@ -1575,10 +1584,12 @@ def study_mainstream(
     trends_6h  : dict,
     macro_mkt  : dict,
     weights    : dict[str, float],
+    mtf_data   : dict | None = None,   # V7.0 MTF 三维周期数据
 ) -> dict:
     """
     主流币赛道分析 (BTC / ETH / SOL)。
     5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    V7.0：加入 MTF [15m/1h/4h] 三维周期审计，非对齐强制 -15 分。
     """
     FACTORS = ["btc_up_1pct", "eth_btc_corr", "sol_outperf",
                "btc_6h_trend", "dxy_weakening"]
@@ -1599,7 +1610,24 @@ def study_mainstream(
     if btc_6h > 0.3:                               met.append("btc_6h_trend")
     if dxy_pct < -DXY_SURGE_THRES:                 met.append("dxy_weakening")
 
-    cnt, total, score = _factor_score(met, FACTORS, weights)
+    cnt, total, base_score = _factor_score(met, FACTORS, weights)
+
+    # V7.0 MTF 周期审计惩罚
+    mtf_note = ""
+    mtf_penalty_applied = 0
+    if mtf_data:
+        aligned = mtf_data.get("aligned", 3)
+        if aligned < 3:
+            mtf_penalty_applied = MTF_PENALTY * (3 - aligned) // 2
+            base_score = max(0, base_score - mtf_penalty_applied)
+            mtf_note = (f" [MTF {aligned}/3 ⚠️-{mtf_penalty_applied}分]"
+                        f" 15m={'✓' if mtf_data.get('tf_15m') else '✗'} "
+                        f"1h={'✓' if mtf_data.get('tf_1h') else '✗'} "
+                        f"4h={'✓' if mtf_data.get('tf_4h') else '✗'}")
+        else:
+            mtf_note = " [MTF 3/3 ✅]"
+
+    score = base_score
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
@@ -1613,7 +1641,8 @@ def study_mainstream(
         "grade"        : grade,
         "signal"       : signal_sym,
         "is_confluent" : grade == "A",
-        "summary"      : f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%",
+        "mtf_note"     : mtf_note,
+        "summary"      : f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%{mtf_note}",
     }
 
 
@@ -1622,10 +1651,12 @@ def study_alts(
     news_items   : list[dict],
     gainers      : list[dict],
     weights      : dict[str, float],
+    mtf_data     : dict | None = None,   # V7.0 MTF 三维周期数据
 ) -> dict:
     """
     山寨币赛道分析（AltRank + 社交 + 新闻 + 热点涨幅）。
     5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    V7.0：加入 MTF [15m/1h/4h] 三维周期审计，非对齐强制 -15 分。
     """
     FACTORS = ["altrank_hit", "social_dominance", "news_coverage",
                "sentiment_high", "gainer_vol_ok"]
@@ -1642,7 +1673,23 @@ def study_alts(
     if best_alt and best_alt.get("sentiment", 0) > 68:       met.append("sentiment_high")
     if top_gainer.get("volume_usd", 0) > CLASS4_VOL_MIN * 2: met.append("gainer_vol_ok")
 
-    cnt, total, score = _factor_score(met, FACTORS, weights)
+    cnt, total, base_score = _factor_score(met, FACTORS, weights)
+
+    # V7.0 MTF 周期审计惩罚
+    mtf_note = ""
+    if mtf_data:
+        aligned = mtf_data.get("aligned", 3)
+        if aligned < 3:
+            penalty = MTF_PENALTY * (3 - aligned) // 2
+            base_score = max(0, base_score - penalty)
+            mtf_note = (f" [MTF {aligned}/3 ⚠️-{penalty}分]"
+                        f" 15m={'✓' if mtf_data.get('tf_15m') else '✗'} "
+                        f"1h={'✓' if mtf_data.get('tf_1h') else '✗'} "
+                        f"4h={'✓' if mtf_data.get('tf_4h') else '✗'}")
+        else:
+            mtf_note = " [MTF 3/3 ✅]"
+
+    score = base_score
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
@@ -1659,8 +1706,9 @@ def study_alts(
         "grade"        : grade,
         "signal"       : best_sym,
         "is_confluent" : grade == "A",
-        "summary"      : (f"{best_alt['symbol']} AltRank#{best_alt['alt_rank']} "
-                          f"{best_pct:+.2f}%") if best_alt else "无 AltRank<30 命中",
+        "mtf_note"     : mtf_note,
+        "summary"      : ((f"{best_alt['symbol']} AltRank#{best_alt['alt_rank']} "
+                           f"{best_pct:+.2f}%") if best_alt else "无 AltRank<30 命中") + mtf_note,
     }
 
 
@@ -1823,6 +1871,317 @@ def build_confluence_summary(tracks: list[dict]) -> str:
             f"    <i>{t['summary']}</i>\n"
         )
     return "".join(lines)
+
+
+# ══════════════════════════════════════════════════════════════
+# V7.0 ① 动态仓位引擎 VAS (Variable Allocation System)
+# ══════════════════════════════════════════════════════════════
+def position_sizer(confluence_score: float, shadow_stats: dict) -> dict:
+    """
+    凯利公式 + 共振评分双维度动态仓位分配。
+    confluence_score: 0-100 加权胜率分
+    返回: {pct, usdt_amount, kelly_fraction, label}
+    """
+    # 历史胜率（取影子战绩，不足时用保守底线）
+    total = shadow_stats.get("total", 0)
+    wr    = (shadow_stats.get("win_rate", 50) / 100) if total >= 5 else KELLY_WIN_FLOOR
+    wr    = max(KELLY_WIN_FLOOR, wr)  # 底线保护
+
+    avg_pnl = shadow_stats.get("avg_pnl", 2.0)
+    # 胜负盈亏比估计（简化：赢时2.5%，亏时1.5%）
+    win_pnl  = max(1.5, avg_pnl) if avg_pnl > 0 else 2.5
+    loss_pnl = 1.5   # 典型止损幅度
+    b = win_pnl / loss_pnl  # 盈亏比
+
+    # 凯利分数: f* = p - (1-p)/b，半凯利（保守）
+    kelly_full = wr - (1 - wr) / b
+    kelly_half = max(0, kelly_full * 0.5)  # 半凯利保守系数
+
+    # 共振评分映射：90→5%，95→12.5%，100→20%
+    score_pct = VAS_MIN_PCT + (confluence_score - V6_WIN_RATE_GATE) / (
+                100 - V6_WIN_RATE_GATE) * (VAS_MAX_PCT - VAS_MIN_PCT)
+    score_pct = max(VAS_MIN_PCT, min(VAS_MAX_PCT, score_pct))
+
+    # 综合：以共振评分为主，凯利调节（±30%）
+    kelly_adj   = max(0.7, min(1.3, 0.7 + kelly_half))
+    final_pct   = score_pct * kelly_adj
+    final_pct   = max(VAS_MIN_PCT, min(VAS_MAX_PCT, final_pct))
+    usdt_amount = INITIAL_CAPITAL * final_pct
+
+    if final_pct >= 0.15:
+        label = f"积极布局 {final_pct*100:.1f}%"
+    elif final_pct >= 0.10:
+        label = f"标准仓位 {final_pct*100:.1f}%"
+    else:
+        label = f"谨慎轻仓 {final_pct*100:.1f}%"
+
+    return {
+        "pct"           : round(final_pct, 4),
+        "usdt_amount"   : round(usdt_amount, 1),
+        "kelly_fraction": round(kelly_half, 4),
+        "score_pct"     : round(score_pct, 4),
+        "label"         : label,
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# V7.0 ② 三维周期审计 MTF (Multi-TimeFrame Alignment)
+# ══════════════════════════════════════════════════════════════
+def get_mtf_alignment(exchange: ccxt.binance, symbol: str) -> dict:
+    """
+    检查 [15m, 1h, 4h] 三个周期趋势是否共同向上。
+    返回: {tf_15m: bool, tf_1h: bool, tf_4h: bool, aligned: int, is_full: bool}
+    """
+    result = {"tf_15m": False, "tf_1h": False, "tf_4h": False,
+              "aligned": 0, "is_full": False}
+    try:
+        for tf_key, tf_str, limit in [
+            ("tf_15m", "15m", 8),
+            ("tf_1h",  "1h",  6),
+            ("tf_4h",  "4h",  4),
+        ]:
+            try:
+                ohlcv = exchange.fetch_ohlcv(symbol, tf_str, limit=limit)
+                if len(ohlcv) < 3:
+                    continue
+                # 简单趋势：最新3根收盘价均值 > 前面3根均值
+                recent  = sum(c[4] for c in ohlcv[-3:]) / 3
+                earlier = sum(c[4] for c in ohlcv[-6:-3]) / 3 if len(ohlcv) >= 6 else ohlcv[0][4]
+                result[tf_key] = recent > earlier
+            except Exception:
+                pass  # 某周期失败不影响其他周期
+        result["aligned"]  = sum([result["tf_15m"], result["tf_1h"], result["tf_4h"]])
+        result["is_full"]  = result["aligned"] == 3
+    except Exception as e:
+        print(f"  [WARN] MTF {symbol}: {e}")
+    return result
+
+
+# ══════════════════════════════════════════════════════════════
+# V7.0 ③ 巨鲸扫描 Whale Pulse
+# ══════════════════════════════════════════════════════════════
+def scan_whale_pulse(symbols: list[str]) -> list[dict]:
+    """
+    通过 Binance Futures AggTrades 接口扫描大单成交。
+    只要单笔折合 > WHALE_THRESHOLD_USDT ($50k)，记为巨鲸信号。
+    返回: [{symbol, side, usdt_vol, price, count}]
+    """
+    results = []
+    base_url = "https://fapi.binance.com/fapi/v1/aggTrades"
+
+    for sym_ccxt in symbols[:8]:   # 最多扫描8个标的，控制时耗
+        # 把 ccxt 格式 BTC/USDT:USDT 转为 BTCUSDT
+        raw = sym_ccxt.replace("/USDT:USDT", "USDT").replace("/", "")
+        try:
+            r = requests.get(
+                base_url,
+                params={"symbol": raw, "limit": 100},
+                proxies=PROXIES, timeout=8,
+            )
+            if r.status_code != 200:
+                continue
+            trades = r.json()
+            whale_buys = whale_sells = 0
+            whale_buy_vol = whale_sell_vol = 0.0
+
+            for t in trades:
+                qty   = float(t.get("q", 0))
+                price = float(t.get("p", 0))
+                usdt  = qty * price
+                if usdt < WHALE_THRESHOLD_USDT:
+                    continue
+                is_sell = t.get("m", False)   # maker = seller
+                if is_sell:
+                    whale_sells   += 1
+                    whale_sell_vol += usdt
+                else:
+                    whale_buys    += 1
+                    whale_buy_vol  += usdt
+
+            if whale_buys + whale_sells > 0:
+                dominant_side = "BUY" if whale_buy_vol >= whale_sell_vol else "SELL"
+                results.append({
+                    "symbol"   : sym_ccxt,
+                    "raw_sym"  : raw,
+                    "side"     : dominant_side,
+                    "buy_vol"  : round(whale_buy_vol / 1000, 1),
+                    "sell_vol" : round(whale_sell_vol / 1000, 1),
+                    "count"    : whale_buys + whale_sells,
+                })
+                print(f"  [🐳 巨鲸] {raw}  {dominant_side}  "
+                      f"买{whale_buy_vol/1000:.0f}k  卖{whale_sell_vol/1000:.0f}k USDT")
+        except Exception as e:
+            print(f"  [WARN] Whale {sym_ccxt}: {e}")
+
+    return results
+
+
+# ══════════════════════════════════════════════════════════════
+# V7.0 ④ 清道夫协议 Janitor Protocol（持仓胜率重测）
+# ══════════════════════════════════════════════════════════════
+def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
+    """
+    每 30 分钟对现有虚拟持仓执行胜率因子重测。
+    若评分 < JANITOR_SCORE_ALERT(70) 且处于浮亏 → 推送强制平仓建议。
+    """
+    trades = _load_shadow_trades()
+    open_trades = [t for t in trades if t["status"] == "open"]
+    if not open_trades:
+        return
+
+    print(f"\n  [🧹 清道夫] 检查 {len(open_trades)} 条虚拟持仓...")
+
+    now_utc  = datetime.now(timezone.utc)
+    alerts   = []
+
+    for t in open_trades:
+        sym = t["symbol"]  # ccxt 格式
+        try:
+            # 获取当前价格
+            tk    = exchange.fetch_ticker(sym)
+            price = tk.get("last") or 0.0
+        except Exception:
+            continue
+
+        if price <= 0:
+            continue
+
+        entry    = t["entry_price"]
+        pnl_pct  = (price - entry) / entry * 100
+        age_h    = (now_utc - datetime.fromisoformat(t["opened_at"])).total_seconds() / 3600
+
+        # 简化评分：基于时间衰减 + PnL 趋势（快速重测，无需全量 Gemini）
+        base_score = t.get("score", 75)
+        time_decay = min(15, age_h * 1.5)      # 每小时衰减1.5分，最多扣15
+        pnl_adj    = max(-15, min(10, pnl_pct * 2))  # 盈亏情绪调整
+        new_score  = max(0, min(100, base_score - time_decay + pnl_adj))
+
+        print(f"    {sym[:12]}  入场={entry:.4f}  现价={price:.4f}  "
+              f"浮动={pnl_pct:+.2f}%  重测评分={new_score:.0f}")
+
+        if new_score < JANITOR_SCORE_ALERT and pnl_pct < 0:
+            # 分析逻辑失效原因
+            reasons = []
+            if age_h > SHADOW_TIMEOUT_H * 0.6:
+                reasons.append(f"持仓时间 {age_h:.1f}h 接近超时上限")
+            if pnl_pct < -1.0:
+                reasons.append(f"浮亏 {pnl_pct:.2f}%，入场逻辑受损")
+            if base_score - new_score > 10:
+                reasons.append(f"综合评分从 {base_score} 衰减至 {new_score:.0f}")
+            original_factors = t.get("factors", [])
+            if original_factors:
+                reasons.append(f"原入场因子: {', '.join(original_factors[:3])}")
+
+            alerts.append({
+                "symbol"   : sym,
+                "pnl_pct"  : pnl_pct,
+                "new_score": new_score,
+                "age_h"    : age_h,
+                "reasons"  : reasons,
+                "sl"       : t.get("sl", 0),
+                "price"    : price,
+            })
+
+    if not alerts:
+        print(f"  [🧹 清道夫] 全部持仓健康，无需干预")
+        return
+
+    # 推送强制平仓建议
+    now_bj_str = (now_utc + WITA).strftime("%Y-%m-%d %H:%M")
+    for a in alerts:
+        msg = (
+            f"⚠️ <b>【强制平仓建议】清道夫协议</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🎯 持仓：<code>{a['symbol']}</code>\n"
+            f"📉 浮亏：<code>{a['pnl_pct']:+.2f}%</code>  "
+            f"评分：<code>{a['new_score']:.0f}/100</code>（跌破{JANITOR_SCORE_ALERT}分）\n"
+            f"⏳ 持仓时长：<code>{a['age_h']:.1f}h</code>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🔍 <b>逻辑失效原因</b>\n"
+        )
+        for i, r in enumerate(a["reasons"], 1):
+            msg += f"  {i}. {r}\n"
+        msg += (
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🚪 <b>建议操作</b>：立即市价平仓，止损设在 <code>{a['sl']:.4f}</code>\n"
+            f"⏰ {now_bj_str} 北京时间\n"
+            f"🔗 <i>V7.0 清道夫协议 · 保护本金优先于等待反弹</i>"
+        )
+        send_telegram(msg)
+        print(f"  [🧹 清道夫] 已推送平仓建议 → {a['symbol']}")
+
+
+# ══════════════════════════════════════════════════════════════
+# V7.0 ⑤ 系统自进化报告（每日凌晨简报专属板块）
+# ══════════════════════════════════════════════════════════════
+def build_self_evolution_report() -> str:
+    """
+    生成'系统自进化'板块：我今天学到了什么，修正了哪个参数。
+    基于 72h 动态因子权重与影子战绩分析。
+    """
+    try:
+        weights = get_factor_weights_72h()
+        stats   = get_shadow_stats(hours=24)
+        stats72 = get_shadow_stats(hours=72)
+
+        if not weights and stats.get("total", 0) == 0:
+            return (
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                "🧠 <b>【系统自进化】</b>  数据积累中，尚无学习样本。\n"
+                "  持续观察中，等待第一批影子交易结算...\n"
+            )
+
+        # 分析哪些因子在提升/降级
+        upgraded   = [(f, w) for f, w in weights.items() if w > 1.2]
+        downgraded = [(f, w) for f, w in weights.items() if w < 0.8]
+        neutral    = [(f, w) for f, w in weights.items() if 0.8 <= w <= 1.2]
+
+        upgraded.sort(key=lambda x: -x[1])
+        downgraded.sort(key=lambda x: x[1])
+
+        lines = [
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+            "🧠 <b>【系统自进化】今日学习报告</b>\n",
+        ]
+
+        if stats.get("total", 0) > 0:
+            lines.append(
+                f"  📊 24h 战绩：{stats['total']} 单  "
+                f"胜率 <code>{stats['win_rate']:.1f}%</code>  "
+                f"均盈亏 <code>{stats['avg_pnl']:+.2f}%</code>\n"
+            )
+        if stats72.get("total", 0) > 0:
+            lines.append(
+                f"  📅 72h 累计：{stats72['total']} 单  "
+                f"胜率 <code>{stats72['win_rate']:.1f}%</code>\n"
+            )
+
+        if upgraded:
+            lines.append("  📈 <b>强化因子</b>（高胜率加权 ×1.5）：\n")
+            for f, w in upgraded[:3]:
+                lines.append(f"    <code>+{f}</code> → 权重 {w:.1f}x\n")
+
+        if downgraded:
+            lines.append("  📉 <b>降权因子</b>（低胜率降权 ×0.6）：\n")
+            for f, w in downgraded[:3]:
+                lines.append(f"    <code>-{f}</code> → 权重 {w:.1f}x\n")
+
+        # 今日结论
+        if stats.get("win_rate", 0) >= 60:
+            conclusion = "系统表现优秀，当前策略参数有效，保持运行。"
+        elif stats.get("win_rate", 0) >= 40:
+            conclusion = "系统运行平稳，部分因子权重已自动调整，继续观察。"
+        else:
+            conclusion = "系统处于低胜率区间，已启动降权保护，提高共振门槛。"
+
+        lines.append(f"  💡 <b>今日结论</b>：{conclusion}\n")
+        return "".join(lines)
+
+    except Exception as e:
+        return (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🧠 <b>【系统自进化】</b>  分析失败: {str(e)[:60]}\n"
+        )
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2375,6 +2734,7 @@ def build_patrol_report(
     risk_recheck_block: str               = "",
     a_grade_block     : str               = "",   # V6.0 A 级信号板块
     confluence_block  : str               = "",   # V6.0 五轨仪表盘
+    evo_block         : str               = "",   # V7.0 系统自进化板块
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -2631,8 +2991,9 @@ def build_patrol_report(
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "⚙️ <b>【账户状态】</b>\n"
         f"{status_block}"
+        f"{evo_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>V6.0 全资产阿尔法 · 科学冷酷 · 收割市场非理性</i>"
+        "🔗 <i>V7.0 主权AI对冲 · 科学冷酷 · 收割市场非理性</i>"
     )
 
 
@@ -2701,14 +3062,44 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     else:
         print("    权重库为空（初始均等 1.0）")
 
+    # ── V7.0 MTF 三维周期审计（BTC 主链 + 最佳山寨）─────────
+    print("\n  [V7] MTF 三维周期趋势审计 [15m/1h/4h]...")
+    btc_mtf = get_mtf_alignment(exchange, "BTC/USDT:USDT")
+    print(f"    BTC MTF: 15m={'✓' if btc_mtf['tf_15m'] else '✗'} "
+          f"1h={'✓' if btc_mtf['tf_1h'] else '✗'} "
+          f"4h={'✓' if btc_mtf['tf_4h'] else '✗'} "
+          f"对齐={btc_mtf['aligned']}/3")
+    best_alt_sym = (next((c for c in patrol_social if c.get("in_ambush")), {}
+                    ).get("ccxt_symbol") or (gainers[0].get("ccxt_symbol") if gainers else None))
+    alt_mtf = get_mtf_alignment(exchange, best_alt_sym) if best_alt_sym else None
+    if alt_mtf:
+        print(f"    ALT MTF ({best_alt_sym}): 对齐={alt_mtf['aligned']}/3")
+
+    # ── V7.0 巨鲸扫描 Whale Pulse ──────────────────────────
+    print("\n  [V7] 巨鲸扫描中（AggTrade $50k+ 过滤）...")
+    whale_syms = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+    if best_alt_sym and best_alt_sym not in whale_syms:
+        whale_syms.append(best_alt_sym)
+    whale_hits = scan_whale_pulse(whale_syms)
+    print(f"    巨鲸信号命中: {len(whale_hits)} 个")
+
     # ── V6.0 五轨独立评分 ─────────────────────────────────────
     print("\n  [V6] 五轨研究路径评分...")
-    t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights)
-    t_alts   = study_alts(patrol_social, news_items, gainers, weights)
+    t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights, mtf_data=btc_mtf)
+    t_alts   = study_alts(patrol_social, news_items, gainers, weights, mtf_data=alt_mtf)
     t_oil    = study_oil(macro_mkt, news_items, weights)
     t_stocks = study_stocks(class2, macro_state, weights)
     t_gold   = study_gold(class3, macro_state, macro_mkt, weights)
     all_tracks = [t_main, t_alts, t_oil, t_stocks, t_gold]
+
+    # 巨鲸命中：提升对应赛道优先级分数（+5分，不超过100）
+    for wh in whale_hits:
+        for t in all_tracks:
+            if t.get("signal") == wh["symbol"] or (
+               t["track"] == "mainstream" and wh["raw_sym"].startswith("BTC")):
+                if wh["side"] == "BUY":
+                    t["score"] = min(100, t["score"] + 5)
+                    t["summary"] += f" 🐳[鲸买+5分]"
 
     for t in all_tracks:
         grade_badge = "🔴 A级" if t["grade"]=="A" else ("🟡 B级" if t["grade"]=="B" else "⚫ C级")
@@ -2771,21 +3162,36 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     # V6.0 静默等待协议：无 A 级信号 → 极简报告
     # ══════════════════════════════════════════════════════════
     if not a_grade_tracks:
-        print("\n  [V6] 无 A 级信号 → 静默等待模式，推送极简简报")
+        print("\n  [V7] 无 A 级信号 → 静默等待模式，推送极简简报")
         now_bj_ts = now_bj.strftime("%Y-%m-%d %H:%M")
-        top_scores = sorted(all_tracks, key=lambda x: -x["score"])
 
         # Gemini 点位方案（静默模式下省略）
         patrol_points = ""
 
+        # V7.0 自进化板块（静默模式也追加）
+        quiet_evo = ""
+        qh, qm = now_bj.hour, now_bj.minute
+        if (qh == 0 and qm < 30) or (qh == 8 and 25 <= qm <= 35):
+            quiet_evo = build_self_evolution_report()
+
+        # V7.0 巨鲸摘要（静默模式）
+        quiet_whale = ""
+        if whale_hits:
+            quiet_whale = (
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🐳 巨鲸动态：{len(whale_hits)} 个标的出现大单 "
+                f"({', '.join(w['raw_sym'][:6] for w in whale_hits[:3])})\n"
+            )
+
         quiet_report = (
-            f"📊 <b>Sovereign Hunter V6.0 · 全资产阿尔法 · 实战简报</b>\n"
+            f"📊 <b>Sovereign Hunter V7.0 · 主权AI对冲 · 实战简报</b>\n"
             f"🕐 {now_bj_ts} 北京时间\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"😶 <b>当前全市场处于低胜率噪音区，系统保持空仓潜伏。</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"📉 <b>五轨胜率仪表盘</b>（90% 关卡未达标）\n"
             f"{build_confluence_summary(all_tracks)}"
+            f"{quiet_whale}"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         )
         if shadow_stats and shadow_stats.get("total", 0) > 0:
@@ -2796,8 +3202,9 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
                 f"信号 <code>{s['total']}</code> 条\n"
             )
         quiet_report += (
+            f"{quiet_evo}"
             f"⏰ 下次巡检：<b>{next_bj_str}</b> 北京时间\n"
-            f"🔗 <i>V6.0 · 冷酷等待，等猎物自投罗网</i>"
+            f"🔗 <i>V7.0 · 冷酷等待，等猎物自投罗网</i>"
         )
         send_telegram(quiet_report)
         print("  ✅ 巡检完成（静默模式）")
@@ -2816,6 +3223,34 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
             macro_state["stock_avg_pct"], patrol_social,
         )
 
+    # ── V7.0 VAS 动态仓位计算（为每条 A 级信号分配本金）─────
+    vas_block = ""
+    if a_grade_tracks:
+        vas_lines = ["━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+                     "💰 <b>【V7.0 VAS 动态仓位引擎】</b>  凯利公式优化\n"]
+        for t in a_grade_tracks:
+            vas = position_sizer(t["score"], shadow_stats)
+            vas_lines.append(
+                f"  📌 <b>{t['label']}</b>：{vas['label']}  "
+                f"≈ <code>${vas['usdt_amount']:.0f} USDT</code>  "
+                f"凯利系数 <code>{vas['kelly_fraction']:.2f}</code>\n"
+            )
+        vas_block = "".join(vas_lines)
+
+    # ── V7.0 巨鲸扫描报告 ─────────────────────────────────
+    whale_block = ""
+    if whale_hits:
+        wlines = ["━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+                  f"🐳 <b>【V7.0 巨鲸脉冲】检测到 {len(whale_hits)} 条大单</b>\n"]
+        for wh in whale_hits:
+            wlines.append(
+                f"  {'📗 鲸买' if wh['side']=='BUY' else '📕 鲸卖'} "
+                f"<code>{wh['raw_sym']}</code>  "
+                f"买{wh['buy_vol']:.0f}k / 卖{wh['sell_vol']:.0f}k USDT  "
+                f"({wh['count']}笔)\n"
+            )
+        whale_block = "".join(wlines)
+
     # 构建 A 级信号板块
     a_grade_block = (
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -2827,12 +3262,21 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
             f"因子 {t['factors_met']}/{t['factors_total']}\n"
             f"    {t['summary']}\n"
         )
+    a_grade_block += vas_block + whale_block
 
     confluence_block = (
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "📊 <b>【五轨胜率仪表盘】</b>\n"
         f"{build_confluence_summary(all_tracks)}"
     )
+
+    # ── V7.0 自进化板块（00:00 / 08:30 巡检追加）─────────
+    evo_block = ""
+    now_bj_h = now_bj.hour
+    now_bj_m = now_bj.minute
+    if (now_bj_h == 0 and now_bj_m < 30) or (now_bj_h == 8 and 25 <= now_bj_m <= 35):
+        print("  [V7] 注入系统自进化报告板块...")
+        evo_block = build_self_evolution_report()
 
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
@@ -2848,6 +3292,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         risk_recheck_block=risk_recheck_block,
         a_grade_block=a_grade_block,
         confluence_block=confluence_block,
+        evo_block=evo_block,
     )
     send_telegram(report)
     print("  ✅ 巡检完成（A 级信号模式）")
@@ -3016,6 +3461,7 @@ def main():
     last_daily_date   = None
     last_shadow_hour  = None   # (date, hour) 防重复影子结算 + 心跳
     last_hb_hour      = None   # (date, hour) 防重复心跳写入
+    last_janitor_key  = None   # (date, hour, 30min_slot) 清道夫协议防重复
 
     now_bj = datetime.now(timezone.utc) + WITA
     print(f"  ⏰ 下次实战简报：{_next_patrol_str(now_bj.hour)} 北京时间")
@@ -3057,6 +3503,16 @@ def main():
                 except Exception as e:
                     print(f"  [WARN] 影子结算失败: {e}")
                 last_shadow_hour = shadow_hour_key
+
+            # ── V7.0 清道夫协议：每 30 分钟持仓重测 ─────────────
+            janitor_slot   = m // JANITOR_INTERVAL_MIN    # 0 或 1（每小时2次）
+            janitor_key    = (today_bj, h, janitor_slot)
+            if last_janitor_key != janitor_key:
+                try:
+                    run_janitor(exchange, proxy_ip)
+                except Exception as je:
+                    print(f"  [WARN] 清道夫协议异常: {je}")
+                last_janitor_key = janitor_key
 
             # ── 今日亏损守卫──────────────────────────────────────
             is_safe, today_pnl = daily_loss_guard()
