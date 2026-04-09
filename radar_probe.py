@@ -29,9 +29,31 @@ def _require(key: str) -> str:
         sys.exit(1)
     return val
 
-PROXY_URL  = _require("PROXY_URL")
+_RAW_PROXY = _require("PROXY_URL")
 TG_TOKEN   = _require("TELEGRAM_BOT_TOKEN")
 TG_CHAT_ID = _require("TELEGRAM_CHAT_ID")
+
+def _normalize_proxy(raw: str) -> str:
+    """
+    接受两种格式，统一输出 http://user:pass@host:port：
+      格式 A（正确）：http://user:pass@host:port
+      格式 B（存入变形）：host:port:user:pass  或  host:port:user:pass
+    """
+    raw = raw.strip()
+    if raw.startswith("http://") or raw.startswith("https://"):
+        return raw
+    # 格式 B：host:port:user:pass
+    parts = raw.split(":")
+    if len(parts) == 4:
+        host, port, user, passwd = parts
+        normalized = f"http://{user}:{passwd}@{host}:{port}"
+        print(f"  [INFO] PROXY_URL 格式已自动修正 → {host}:{port}")
+        return normalized
+    print(f"[FATAL] PROXY_URL 格式无法识别：{raw[:40]}")
+    print("  正确格式：http://user:pass@ip:port")
+    sys.exit(1)
+
+PROXY_URL = _normalize_proxy(_RAW_PROXY)
 
 TG_API_URL = f"https://api.telegram.org/bot{TG_TOKEN}"
 
@@ -42,28 +64,51 @@ WATCH_SYMBOLS = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
 # ══════════════════════════════════════════════════════════════
 # 步骤 A：验证代理 IP（httpbin.org/ip）
 # ══════════════════════════════════════════════════════════════
-def verify_proxy() -> str:
+def verify_proxy(max_tries: int = 5) -> str:
     """
-    通过 httpbin.org/ip 验证代理是否生效，返回出口 IP。
-    代理失效 → 抛出 SystemExit。
+    验证代理出口 IP，并确认该 IP 可访问 Binance Futures。
+    iProyal 是轮换代理，Binance 限制地区（如南非）自动换 IP 重试。
     """
-    print("  → 验证代理出口 IP...")
     proxies = {"http": PROXY_URL, "https": PROXY_URL}
-    try:
-        resp = requests.get(
-            "http://httpbin.org/ip",
-            proxies=proxies,
-            timeout=15,
-        )
-        resp.raise_for_status()
-        ip = resp.json().get("origin", "未知")
-        print(f"  [OK] 代理出口 IP：{ip}")
-        return ip
-    except Exception as e:
-        print(f"\n[FATAL] 代理验证失败：{e}")
-        print("  → 请检查 PROXY_URL 格式：http://user:pass@ip:port")
-        print("  → 严禁降级，脚本终止。")
-        sys.exit(1)
+
+    for attempt in range(1, max_tries + 1):
+        print(f"  → [第{attempt}次] 获取代理出口 IP...")
+        try:
+            r = requests.get("http://httpbin.org/ip", proxies=proxies, timeout=15)
+            r.raise_for_status()
+            ip = r.json().get("origin", "未知")
+            print(f"  出口 IP：{ip}")
+        except Exception as e:
+            print(f"\n[FATAL] 代理无法连接：{e}")
+            print("  → 请检查 PROXY_URL 格式：http://user:pass@ip:port")
+            sys.exit(1)
+
+        # 检测该 IP 能否访问 Binance Futures 公开端点
+        print("  → 检测 Binance fapi.binance.com 可达性...")
+        try:
+            chk = requests.get(
+                "https://fapi.binance.com/fapi/v1/ping",
+                proxies=proxies,
+                timeout=12,
+            )
+            if chk.status_code == 200:
+                print(f"  [✓] Binance 链路畅通（IP：{ip}）")
+                return ip
+            elif chk.status_code == 451:
+                print(f"  [✗] 该出口 IP（{ip}）被 Binance 地区限制（451），"
+                      f"{'重试换 IP...' if attempt < max_tries else '重试次数耗尽'}")
+                time.sleep(2)
+                continue
+            else:
+                print(f"  [?] Binance 返回 {chk.status_code}，尝试继续...")
+                return ip
+        except Exception as e:
+            print(f"  [WARN] Binance 连通检测异常: {e}")
+            return ip   # 检测本身失败，乐观继续
+
+    print(f"\n[FATAL] 代理连续 {max_tries} 次均为受限 IP，"
+          "请换用美国/欧洲出口代理后重试。")
+    sys.exit(1)
 
 
 # ══════════════════════════════════════════════════════════════
@@ -72,15 +117,16 @@ def verify_proxy() -> str:
 def make_exchange() -> ccxt.binance:
     """
     创建走住宅代理的 ccxt Binance 合约实例。
+    只加载 swap（永续合约）市场，避免触发被封的 SAPI 端点。
     """
     proxies = {"http": PROXY_URL, "https": PROXY_URL}
     exchange = ccxt.binance({
-        "apiKey"   : os.environ.get("BINANCE_KEY", ""),
-        "secret"   : os.environ.get("BINANCE_SECRET", ""),
+        # 不传 apiKey/secret → 全程用公开端点，不触发 SAPI 认证
         "proxies"  : proxies,
         "options"  : {
-            "defaultType"     : "future",   # 永续合约
+            "defaultType"        : "future",
             "adjustForTimeDifference": True,
+            "fetchMarkets"       : ["swap"],   # 只加载永续合约市场
         },
         "timeout"  : 20000,
         "enableRateLimit": True,
