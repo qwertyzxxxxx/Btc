@@ -25,3 +25,15 @@ pnpm workspace monorepo using TypeScript. Each package manages its own dependenc
 - `pnpm --filter @workspace/api-server run dev` — run API server locally
 
 See the `pnpm-workspace` skill for workspace structure, TypeScript setup, and package details.
+
+## Intelligence Hunter V2
+
+Python 量化交易与 AI 择时系统，位于 `intelligence_hunter_v2/` 目录。
+
+- **语言**: Python 3.11
+- **主文件**: `intelligence_hunter_v2/main.py`
+- **依赖**: `intelligence_hunter_v2/requirements.txt`
+- **工作流**: `Intelligence Hunter V2`（控制台模式）
+- **Flask 端口**: 5000（接收 Telegram 按钮回调）
+- **所需密钥**: BINANCE_KEY, BINANCE_SECRET, LUNAR_KEY, GEMINI_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+- **监控标的**: BTCUSDT, SOLUSDT, TAOUSDT, POLYXUSDT, XAUTUSDT, QQQUSDT
