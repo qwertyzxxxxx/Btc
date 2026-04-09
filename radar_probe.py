@@ -15,6 +15,7 @@ radar_probe.py
 
 import os
 import sys
+import time
 import requests
 from datetime import datetime, timezone
 
@@ -34,12 +35,20 @@ SPOT_IDS = {
 
 
 # ══════════════════════════════════════════════════════════════
-# 辅助：通用 GET，含超时和友好报错
+# 辅助：CoinGecko GET，含 429 自动退避重试
 # ══════════════════════════════════════════════════════════════
-def _get(url: str, params: dict = None, timeout: int = 15) -> dict | list:
-    resp = requests.get(url, params=params, timeout=timeout)
-    resp.raise_for_status()
-    return resp.json()
+def _cg_get(url: str, params: dict = None, max_tries: int = 4) -> dict | list:
+    """遇到 429 自动等待重试，最多 max_tries 次。"""
+    for attempt in range(max_tries):
+        resp = requests.get(url, params=params, timeout=15)
+        if resp.status_code == 429:
+            wait = 15 * (attempt + 1)
+            print(f"  [429] CoinGecko 限速，等待 {wait}s (第{attempt+1}/{max_tries}次)...")
+            time.sleep(wait)
+            continue
+        resp.raise_for_status()
+        return resp.json()
+    raise RuntimeError(f"CoinGecko 限速：{max_tries} 次重试均失败，请稍后再运行脚本。")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -47,12 +56,16 @@ def _get(url: str, params: dict = None, timeout: int = 15) -> dict | list:
 # ══════════════════════════════════════════════════════════════
 def get_spot_prices() -> dict[str, float]:
     print("  → CoinGecko /simple/price")
-    ids  = ",".join(SPOT_IDS.values())
-    data = _get(f"{COINGECKO_URL}/simple/price", {"ids": ids, "vs_currencies": "usd"})
-    return {
-        sym: float(data.get(cg_id, {}).get("usd", 0))
-        for sym, cg_id in SPOT_IDS.items()
-    }
+    ids = ",".join(SPOT_IDS.values())
+    try:
+        data = _cg_get(f"{COINGECKO_URL}/simple/price", {"ids": ids, "vs_currencies": "usd"})
+        return {
+            sym: float(data.get(cg_id, {}).get("usd", 0))
+            for sym, cg_id in SPOT_IDS.items()
+        }
+    except Exception as e:
+        print(f"  [WARN] 现货价格获取失败: {e}")
+        return {sym: 0.0 for sym in SPOT_IDS}
 
 
 # ══════════════════════════════════════════════════════════════
@@ -76,13 +89,22 @@ def get_market_movers() -> tuple[list[dict], list[dict]]:
             "price_change_percentage": "24h",
             "sparkline"            : "false",
         }
-        try:
-            data = _get(f"{COINGECKO_URL}/coins/markets", params=params)
-            if isinstance(data, list):
-                all_coins.extend(data)
-                print(f"    第{page}页 获取 {len(data)} 条")
-        except Exception as e:
-            print(f"  [WARN] 第{page}页拉取失败: {e}")
+        fetched = False
+        for attempt in range(3):   # 最多重试 3 次
+            try:
+                data = _cg_get(f"{COINGECKO_URL}/coins/markets", params=params, max_tries=3)
+                if isinstance(data, list):
+                    all_coins.extend(data)
+                    print(f"    第{page}页 获取 {len(data)} 条")
+                fetched = True
+                break
+            except Exception as e:
+                print(f"  [WARN] 第{page}页拉取失败: {e}")
+                break
+        if not fetched:
+            print(f"  [SKIP] 第{page}页 3 次重试均失败，跳过")
+        if page < 2:
+            time.sleep(2)   # 页间间隔，避免触发限速
 
     # 转换结构
     movers = []
