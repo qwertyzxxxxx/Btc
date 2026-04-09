@@ -37,9 +37,11 @@ import json
 import uuid
 import html as _html
 import argparse
+import threading
 import requests
 import ccxt
 from datetime import datetime, timezone, timedelta
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ══════════════════════════════════════════════════════════════
 # 密钥加载
@@ -771,6 +773,56 @@ def write_heartbeat(status: str = "OK", extra: str = "") -> None:
     except Exception as e:
         print(f"[WARN] 心跳写入失败: {e}")
     print(f"  [💓心跳] {line}")
+
+
+# ══════════════════════════════════════════════════════════════
+# V5.0 健康检查 HTTP 服务器（Replit Deployment 必需）
+# ══════════════════════════════════════════════════════════════
+class _HealthHandler(BaseHTTPRequestHandler):
+    """极简 HTTP 处理器：/health → 200 OK，其余 → 200 OK（防止 Replit 误判停机）"""
+
+    _start_time = time.time()
+
+    def do_GET(self):
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        uptime  = int(time.time() - _HealthHandler._start_time)
+        body    = (
+            f"Sovereign Hunter V5.0 ONLINE\n"
+            f"Time : {now_utc}\n"
+            f"Up   : {uptime // 3600}h {(uptime % 3600) // 60}m\n"
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass   # 静默：不向 stdout 输出 HTTP 访问日志
+
+
+def start_health_server() -> None:
+    """
+    在后台线程启动健康检查 HTTP 服务器。
+    - 生产部署：Replit 注入 PORT，绑定该端口（健康探针必须通过）
+    - 本地开发：依次尝试 8082 → 9000 → 9001，避免与其他服务冲突
+    - 全部占用时静默跳过，不影响主程序运行
+    """
+    env_port = os.environ.get("PORT")
+    candidates = (
+        [int(env_port)] if env_port               # 生产：必须绑定 Replit 注入的端口
+        else [8082, 9000, 9001, 9090]             # 开发：依次尝试备用端口
+    )
+    for port in candidates:
+        try:
+            server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            print(f"  [🌐健康检查] HTTP 服务器已启动 → 0.0.0.0:{port}  (Deployment 健康探针就绪)")
+            return
+        except OSError:
+            print(f"  [WARN] 健康检查端口 {port} 被占用，尝试下一个...")
+    print("  [WARN] 无可用端口，健康检查服务器跳过（本地开发模式正常）")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2230,6 +2282,9 @@ def main():
     print("  铁律执行官 · 极简 Telegram · 影子战绩系统 · 自动下单")
     print("  猎杀指令仅在评分≥90时弹出 · 5%亏损守卫自动休眠")
     print("═" * 62)
+
+    # ── V5.0 健康检查服务器（Replit Deployment 必需，后台运行）──
+    start_health_server()
 
     # ── 代理 + 交易所初始化（启动时做一次）───────────────────
     print("\n[A] 验证住宅代理...")
