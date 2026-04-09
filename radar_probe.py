@@ -27,6 +27,7 @@ Sovereign Hunter V4.1: Macro Pulse
 import os
 import sys
 import time
+import html as _html
 import argparse
 import requests
 import ccxt
@@ -104,8 +105,9 @@ SCORE_AUTO      = 95     # ≥95 → 自动下单
 SCORE_ALERT     = 85     # 85-94 → 高价值提醒
 
 # 时区
-WITA = timedelta(hours=8)   # 巴厘岛 UTC+8
-DAILY_HOUR = 16             # 每天 16:00 WITA 发日报
+WITA         = timedelta(hours=8)   # 巴厘岛 / 北京时间 UTC+8
+DAILY_HOUR   = 16                  # 每天 16:00 WITA 发猎场日报
+PATROL_HOURS = {0, 6, 12, 18}     # 每 6 小时巡检（北京时间）
 
 
 # ══════════════════════════════════════════════════════════════
@@ -645,12 +647,13 @@ def build_daily_report(
     # ── Gemini 审计区块 ───────────────────────────────────────
     gemini_block = ""
     if gemini_text:
-        score_badge = "🚨 AUTO SIGNAL" if score >= SCORE_AUTO else (
-                      "⚡ 高价值潜伏"  if score >= SCORE_ALERT else "📋 观望")
+        score_badge  = "🚨 AUTO SIGNAL" if score >= SCORE_AUTO else (
+                       "⚡ 高价值潜伏"  if score >= SCORE_ALERT else "📋 观望")
+        safe_gemini  = _html.escape(gemini_text)
         gemini_block = (
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"🤖 <b>Gemini 宏观审计</b>  {score_badge} <code>{score}/100</code>\n"
-            f"{gemini_text}\n"
+            f"<pre>{safe_gemini}</pre>\n"
         )
 
     # ── 交易信号区块 ──────────────────────────────────────────
@@ -685,22 +688,460 @@ def build_daily_report(
 
 
 # ══════════════════════════════════════════════════════════════
-# Telegram 发送（自动分段，规避 4096 字符限制）
+# Telegram 发送（分段 + 自动重试 3 次）
 # ══════════════════════════════════════════════════════════════
-def send_telegram(text: str) -> None:
-    MAX = 4000
-    chunks = [text[i:i+MAX] for i in range(0, len(text), MAX)]
-    for chunk in chunks:
-        resp = requests.post(
-            f"{TG_API_URL}/sendMessage",
-            json={"chat_id": TG_CHAT_ID, "text": chunk, "parse_mode": "HTML"},
-            timeout=15,
+def send_telegram(text: str, max_retries: int = 3) -> bool:
+    """
+    发送 Telegram 消息；超过 4000 字自动分段。
+    单段最多重试 max_retries 次（指数退避），全部成功返回 True。
+    """
+    MAX    = 4000
+    chunks = [text[i:i + MAX] for i in range(0, len(text), MAX)]
+    all_ok = True
+
+    for idx, chunk in enumerate(chunks):
+        sent = False
+        for attempt in range(1, max_retries + 1):
+            try:
+                resp = requests.post(
+                    f"{TG_API_URL}/sendMessage",
+                    json={"chat_id": TG_CHAT_ID,
+                          "text"   : chunk,
+                          "parse_mode": "HTML"},
+                    timeout=15,
+                )
+                if resp.ok:
+                    print(f"[OK] Telegram 段{idx+1}/{len(chunks)} 已发送")
+                    sent = True
+                    break
+                else:
+                    print(f"[WARN] Telegram 段{idx+1} 第{attempt}次失败 "
+                          f"{resp.status_code}: {resp.text[:100]}")
+            except Exception as e:
+                print(f"[WARN] Telegram 段{idx+1} 第{attempt}次异常: {e}")
+
+            if attempt < max_retries:
+                time.sleep(2 ** attempt)   # 2s → 4s → 8s 退避
+
+        if not sent:
+            print(f"[ERR] Telegram 段{idx+1} 重试 {max_retries} 次均失败")
+            all_ok = False
+
+        time.sleep(0.4)
+
+    return all_ok
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 A：6 小时 OHLCV 趋势
+# ══════════════════════════════════════════════════════════════
+def get_6h_trend(exchange: ccxt.binance, symbol: str) -> dict:
+    """
+    拉取最近 7 根 1h K 线，计算 6 小时价格变化幅度与方向。
+    失败时返回 pct_6h=None，调用方用 24h 数据兜底。
+    """
+    try:
+        ohlcv = exchange.fetch_ohlcv(symbol, "1h", limit=7)
+        if len(ohlcv) < 2:
+            return {"pct_6h": None, "direction": "unknown"}
+        price_6h_ago = float(ohlcv[0][4])   # 第1根 K 线收盘价
+        price_now    = float(ohlcv[-1][4])  # 最新 K 线收盘价
+        if price_6h_ago == 0:
+            return {"pct_6h": None, "direction": "unknown"}
+        pct = (price_now - price_6h_ago) / price_6h_ago * 100
+        direction = "up" if pct > 0.2 else ("down" if pct < -0.2 else "flat")
+        return {"pct_6h": round(pct, 2), "direction": direction,
+                "price_6h_ago": price_6h_ago, "price_now": price_now}
+    except Exception as e:
+        print(f"  [WARN] {symbol} 6h OHLCV 失败: {e}")
+        return {"pct_6h": None, "direction": "unknown"}
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 B：Binance 合约账户余额
+# ══════════════════════════════════════════════════════════════
+def get_account_balance() -> dict:
+    """
+    若 BN_KEY / BN_SECRET 已配置，查询 Binance 合约账户净值。
+    未配置时返回 {"available": False}。
+    """
+    if not (BN_KEY and BN_SECRET):
+        return {"available": False}
+    try:
+        ex = make_exchange(private=True)
+        bal = ex.fetch_balance({"type": "future"})
+        usdt = bal.get("USDT") or {}
+        total    = float(usdt.get("total")  or 0)
+        free     = float(usdt.get("free")   or 0)
+        unrealiz = total - free
+        change   = (total - INITIAL_CAPITAL) / INITIAL_CAPITAL * 100
+        return {
+            "available"    : True,
+            "total"        : total,
+            "free"         : free,
+            "unrealized"   : unrealiz,
+            "change_pct"   : change,
+        }
+    except Exception as e:
+        print(f"  [WARN] 账户余额查询失败: {e}")
+        return {"available": False, "error": str(e)}
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 C：宽松社交扫描（AltRank < 20）
+# ══════════════════════════════════════════════════════════════
+def get_patrol_social(gainers_top5: list[dict]) -> list[dict]:
+    """
+    与 get_social_alpha 类似，但阈值放宽为 AltRank < 20（潜伏区）。
+    只需 Sentiment > 0 即计入候选，不强制 is_alpha。
+    """
+    if not LUNAR_KEY:
+        print("  [SKIP] LUNAR_KEY 未设置，跳过 LunarCrush 巡检")
+        return []
+
+    headers  = {"Authorization": f"Bearer {LUNAR_KEY}"}
+    results: list[dict] = []
+
+    for coin_data in gainers_top5:
+        symbol = coin_data["symbol"]
+        slug   = _LUNAR_SLUG.get(symbol, symbol.lower())
+        try:
+            resp = requests.get(
+                f"https://lunarcrush.com/api4/public/coins/{slug}/v1",
+                headers=headers, timeout=12)
+            if resp.status_code == 401:
+                print("  [401] LunarCrush Key 已过期")
+                break
+            if resp.status_code == 404:
+                continue
+            resp.raise_for_status()
+
+            raw  = resp.json().get("data", {})
+            rank = int(raw.get("alt_rank")          or 9999)
+            dom  = float(raw.get("social_dominance") or 0)
+            sent = float(raw.get("sentiment")        or 0)
+            gal  = float(raw.get("galaxy_score")     or 0)
+
+            in_ambush = (rank < 20) and (sent > 0)   # 潜伏区条件
+            tag       = "🎯 潜伏区" if in_ambush else ""
+            print(f"  {symbol}: AltRank=#{rank}  Sent={sent:.1f}  "
+                  f"SocDom={dom:.2f}%  {tag}")
+
+            results.append({
+                "symbol"          : symbol,
+                "pct"             : coin_data["pct"],
+                "price"           : coin_data["price"],
+                "volume_usd"      : coin_data.get("volume_usd", 0),
+                "alt_rank"        : rank,
+                "social_dominance": dom,
+                "sentiment"       : sent,
+                "galaxy_score"    : gal,
+                "in_ambush"       : in_ambush,
+            })
+        except Exception as e:
+            print(f"  [WARN] {symbol} 巡检社交失败: {e}")
+
+    return results
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检模块 D：Gemini 点位方案生成
+# ══════════════════════════════════════════════════════════════
+def gemini_patrol_audit(
+    trends_6h   : dict,       # {"BTC": {...}, "ETH": {...}, "SOL": {...}}
+    gold_pct    : float,
+    stock_avg   : float,
+    candidates  : list[dict], # patrol_social 筛出的潜伏区币种
+) -> str:
+    """
+    基于 6h 宏观趋势 + 潜伏区候选，生成入场/止损/止盈方案。
+    无候选或无 GEMINI_KEY 时返回空字符串。
+    """
+    ambush = [c for c in candidates if c.get("in_ambush")]
+    if not ambush or not GEMINI_KEY:
+        return ""
+
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=GEMINI_KEY)
+        model = genai.GenerativeModel("gemini-1.5-flash")
+
+        def fmt_trend(t: dict) -> str:
+            p6 = t.get("pct_6h")
+            if p6 is None:
+                return "6h数据不可用"
+            d = {"up": "上升", "down": "下跌", "flat": "横盘"}.get(
+                    t.get("direction", ""), "")
+            return f"6h涨跌 {p6:+.2f}%（{d}）"
+
+        macro_ctx = (
+            f"BTC：{fmt_trend(trends_6h.get('BTC', {}))}\n"
+            f"ETH：{fmt_trend(trends_6h.get('ETH', {}))}\n"
+            f"SOL：{fmt_trend(trends_6h.get('SOL', {}))}\n"
+            f"黄金(XAUT)：24h {gold_pct:+.2f}%\n"
+            f"美股指数均值：24h {stock_avg:+.2f}%"
         )
-        if resp.ok:
-            print("[OK] Telegram 消息已发送")
+
+        coins_ctx = "\n".join(
+            f"  • {c['symbol']}：价格 {_fmt(c['price'])}，"
+            f"24h涨幅 {c['pct']:+.2f}%，"
+            f"Vol {_vol(c['volume_usd'])}，"
+            f"AltRank #{c['alt_rank']}，Sentiment {c['sentiment']:.1f}"
+            for c in ambush
+        )
+
+        prompt = (
+            "你是顶级加密量化交易员，擅长设计高胜率的短线点位方案。\n\n"
+            f"【过去6小时宏观环境】\n{macro_ctx}\n\n"
+            f"【潜伏区候选（AltRank<20, Sentiment>0）】\n{coins_ctx}\n\n"
+            "请对每个候选币种，输出以下格式（中文）：\n\n"
+            "【SYMBOL】\n"
+            "  胜率判断：XX%（1-2句理由）\n"
+            "  入场区间：$X.XX ~ $X.XX（说明入场逻辑）\n"
+            "  止损位：$X.XX（-X%，理由）\n"
+            "  止盈位1：$X.XX（+X%）  止盈位2：$X.XX（+X%）\n"
+            "  风险提示：1句\n\n"
+            "若无90%胜率机会，直接输出：【暂无高胜率点位，建议等待下一个6小时窗口】\n"
+            "不要输出任何额外说明。"
+        )
+
+        resp = model.generate_content(prompt)
+        print(f"  [Gemini] 巡检点位方案已生成")
+        return resp.text.strip()
+
+    except Exception as e:
+        print(f"  [WARN] Gemini 巡检审计失败: {e}")
+        return ""
+
+
+# ══════════════════════════════════════════════════════════════
+# 巡检报告构建
+# ══════════════════════════════════════════════════════════════
+def build_patrol_report(
+    proxy_ip      : str,
+    class1        : list[dict],
+    class2        : list[dict],
+    class3        : dict,
+    gainers       : list[dict],
+    macro_state   : dict,
+    trends_6h     : dict,
+    patrol_social : list[dict],
+    patrol_points : str,
+    balance       : dict,
+    next_patrol_bj: str,
+) -> str:
+    now_utc = datetime.now(timezone.utc)
+    now_bj  = now_utc + WITA
+    ts = (f"🕐 {now_bj.strftime('%Y-%m-%d %H:%M')} 北京时间  "
+          f"({now_utc.strftime('%H:%M')} UTC)")
+
+    # ── 大盘体感（6h趋势） ─────────────────────────────────────
+    def trend_line(sym: str, ticker: dict, t6: dict) -> str:
+        p6  = t6.get("pct_6h")
+        p24 = ticker["pct"]
+        arr = _arrow(p6 if p6 is not None else p24)
+        if p6 is not None:
+            return (f"  {sym:<5} 6h <code>{p6:+.2f}%</code>  "
+                    f"24h <code>{p24:+.2f}%</code>  "
+                    f"现价 <code>{_fmt(ticker['price'])}</code>  {arr}\n")
         else:
-            print(f"[ERR] Telegram 失败 {resp.status_code}: {resp.text[:200]}")
-        time.sleep(0.3)
+            return (f"  {sym:<5} 6h <i>N/A</i>  "
+                    f"24h <code>{p24:+.2f}%</code>  "
+                    f"现价 <code>{_fmt(ticker['price'])}</code>  {arr}\n")
+
+    c1_by_sym = {t["symbol"]: t for t in class1}
+    feel_block = ""
+    for sym in ("BTC", "ETH", "SOL"):
+        feel_block += trend_line(sym, c1_by_sym.get(sym, {"pct":0,"price":0}),
+                                 trends_6h.get(sym, {}))
+
+    # ── 宏观共振分析 ───────────────────────────────────────────
+    gold_sym  = class3.get("symbol", "XAUT")
+    gold_pct  = class3.get("pct", 0)
+    stock_avg = macro_state["stock_avg_pct"]
+    avail_c2  = [x for x in class2 if x.get("available") and x["price"] > 0]
+
+    def _bull_bear(pct: float) -> str:
+        if pct >  2: return "多头强势 ↑↑"
+        if pct >  0: return "偏多 ↑"
+        if pct > -2: return "偏空 ↓"
+        return "空头弱势 ↓↓"
+
+    macro_block = (
+        f"  QQQ/美股指数：<code>{_sign(stock_avg)}{stock_avg:.2f}%</code>  "
+        f"{_bull_bear(stock_avg)}\n"
+    )
+    for t in avail_c2:
+        macro_block += (f"  {t['symbol']}：<code>{_sign(t['pct'])}{t['pct']:.2f}%</code>  "
+                        f"{_bull_bear(t['pct'])}\n")
+    macro_block += (
+        f"  {gold_sym}（黄金）：<code>{_sign(gold_pct)}{gold_pct:.2f}%</code>  "
+        f"{_bull_bear(gold_pct)}\n"
+    )
+
+    # 共振结论
+    res = macro_state["is_resonance"]
+    if res:
+        resonance_conclusion = "⚡ <b>多空共振：黄金+BTC同向上涨，美股稳健 → 偏多格局</b>"
+    elif macro_state["gold_pct"] < -1 and macro_state["btc_pct"] < -1:
+        resonance_conclusion = "🔻 <b>多空共振：黄金+BTC同跌 → 避险情绪升温，偏空格局</b>"
+    else:
+        resonance_conclusion = "😴 <b>大势中性：各资产方向分歧，暂无明确共振信号</b>"
+
+    # ── 猎场搜寻（潜伏区） ─────────────────────────────────────
+    ambush = [c for c in patrol_social if c.get("in_ambush")]
+    if ambush:
+        hunt_block = ""
+        for c in ambush:
+            hunt_block += (
+                f"  🎯 <b>{c['symbol']}</b>  "
+                f"涨幅 <code>{c['pct']:+.2f}%</code>  "
+                f"Vol <code>{_vol(c['volume_usd'])}</code>\n"
+                f"     AltRank <code>#{c['alt_rank']}</code>  "
+                f"Sentiment <code>{c['sentiment']:.1f}</code>  "
+                f"SocDom <code>{c['social_dominance']:.2f}%</code>\n"
+            )
+    elif patrol_social:
+        hunt_block = "  当前涨幅榜 Top5 均不在潜伏区（AltRank ≥ 20 或 Sentiment ≤ 0）\n"
+    else:
+        hunt_block = "  LunarCrush 扫描未运行（LUNAR_KEY 未设置或暂时不可用）\n"
+
+    # ── 点位方案（对 Gemini 原始输出做 HTML 转义，防止破坏消息格式）
+    if patrol_points:
+        safe_points = _html.escape(patrol_points)
+        points_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📐 <b>高胜率点位方案（Gemini 生成）</b>\n"
+            f"<pre>{safe_points}</pre>\n"
+        )
+    else:
+        points_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "📐 <b>点位方案</b>  暂无 90% 胜率目标，系统保持观望\n"
+        )
+
+    # ── 系统状态 ───────────────────────────────────────────────
+    if balance.get("available"):
+        chg    = balance["change_pct"]
+        chg_s  = f"{_sign(chg)}{chg:.2f}%"
+        bal_line = (
+            f"  账户净值：<code>{balance['total']:.2f} USDT</code>  "
+            f"（初始 5000 USDT，变化 <code>{chg_s}</code>）\n"
+            f"  可用余额：<code>{balance['free']:.2f} USDT</code>  "
+            f"未实现盈亏：<code>{balance['unrealized']:+.2f} USDT</code>\n"
+        )
+    else:
+        bal_line = "  账户净值：<i>未配置 Binance Keys，暂无数据（初始 5000 USDT）</i>\n"
+
+    status_block = (
+        f"  代理出口：<code>{proxy_ip}</code>  ✅ 德国住宅节点\n"
+        f"{bal_line}"
+        f"  下次巡检：<b>{next_patrol_bj}</b> 北京时间\n"
+    )
+
+    return (
+        "📊 <b>猎人系统：6小时大盘及点位巡检报告</b>\n"
+        f"{ts}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🌡️ <b>【大盘体感】BTC / ETH / SOL 6小时趋势</b>\n"
+        f"{feel_block}"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🔭 <b>【宏观共振】美股 vs 黄金 多空强弱</b>\n"
+        f"{macro_block}"
+        f"{resonance_conclusion}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🎯 <b>【猎场搜寻】Vol&gt;$50M · AltRank≤20 潜伏区</b>\n"
+        f"{hunt_block}"
+        f"{points_block}"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "⚙️ <b>【系统状态】</b>\n"
+        f"{status_block}"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        "🔗 <i>Sovereign Hunter V4.1 · Binance fapi · LunarCrush · Gemini</i>"
+    )
+
+
+# ══════════════════════════════════════════════════════════════
+# 运行巡检（强制执行，不受宏观共振限制）
+# ══════════════════════════════════════════════════════════════
+def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
+    """
+    6 小时定时巡检：强制扫描，不受波动触发器限制。
+    发送《6小时大盘及点位巡检报告》。
+    """
+    print("  → 重新加载市场列表...")
+    try:
+        exchange.load_markets()
+    except Exception as e:
+        print(f"  [WARN] 市场重载失败，沿用缓存: {e}")
+
+    markets = exchange.markets
+
+    # 类1
+    print("\n  [巡检] 类1 压舱石...")
+    class1 = get_class1(exchange)
+
+    # 类2
+    print("\n  [巡检] 类2 美股科技...")
+    class2 = get_class2(exchange, markets)
+
+    # 类3
+    print("\n  [巡检] 类3 黄金...")
+    class3 = get_class3(exchange, markets)
+
+    # 类4（流动性过滤）
+    print("\n  [巡检] 类4 热点猎场...")
+    gainers, _ = get_class4(exchange)
+
+    # 宏观共振状态（仅计算，不作为门控）
+    _, macro_state = check_macro_resonance(class1, class2, class3)
+
+    # 6h OHLCV 趋势
+    print("\n  [巡检] 6小时趋势分析...")
+    trends_6h: dict[str, dict] = {}
+    for sym_full, key in [("BTC/USDT:USDT", "BTC"),
+                           ("ETH/USDT:USDT", "ETH"),
+                           ("SOL/USDT:USDT", "SOL")]:
+        trends_6h[key] = get_6h_trend(exchange, sym_full)
+        t6 = trends_6h[key].get("pct_6h")
+        print(f"    {key} 6h: {f'{t6:+.2f}%' if t6 is not None else 'N/A'}")
+
+    # 社交扫描（AltRank < 20，Top5）
+    print("\n  [巡检] 社交 Alpha 扫描（AltRank<20）...")
+    patrol_social = get_patrol_social(gainers[:5])
+    ambush_count  = sum(1 for c in patrol_social if c.get("in_ambush"))
+    print(f"    潜伏区命中：{ambush_count} 个")
+
+    # Gemini 点位方案（有潜伏区候选才触发）
+    patrol_points = ""
+    if ambush_count:
+        print("\n  [巡检] Gemini 点位方案生成...")
+        patrol_points = gemini_patrol_audit(
+            trends_6h,
+            class3.get("pct", 0),
+            macro_state["stock_avg_pct"],
+            patrol_social,
+        )
+
+    # 账户余额
+    print("\n  [巡检] 账户余额查询...")
+    balance = get_account_balance()
+
+    # 计算下次巡检时间
+    now_bj      = datetime.now(timezone.utc) + WITA
+    patrol_hrs  = sorted(PATROL_HOURS)
+    next_hour   = next((h for h in patrol_hrs if h > now_bj.hour), patrol_hrs[0])
+    next_bj_str = f"{next_hour:02d}:00"
+
+    # 构建并推送报告
+    print("\n  [巡检] 推送巡检报告...")
+    report = build_patrol_report(
+        proxy_ip, class1, class2, class3, gainers,
+        macro_state, trends_6h, patrol_social,
+        patrol_points, balance, next_bj_str,
+    )
+    send_telegram(report)
+    print("  ✅ 巡检完成")
 
 
 # ══════════════════════════════════════════════════════════════
@@ -775,18 +1216,25 @@ def run_once(proxy_ip: str, exchange: ccxt.binance) -> None:
 # ══════════════════════════════════════════════════════════════
 # 主入口（支持 --now 立即执行 / 默认调度模式）
 # ══════════════════════════════════════════════════════════════
+def _next_patrol_str(now_bj_hour: int) -> str:
+    """返回下一个巡检时间点的字符串，例如 '18:00'。"""
+    ordered = sorted(PATROL_HOURS)
+    nxt     = next((h for h in ordered if h > now_bj_hour), ordered[0])
+    return f"{nxt:02d}:00"
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sovereign Hunter V4.1: Macro Pulse")
-    parser.add_argument("--now", action="store_true",
-                        help="立即执行一次（跳过定时等待）")
+    parser.add_argument("--now",    action="store_true", help="立即执行一次日报")
+    parser.add_argument("--patrol", action="store_true", help="立即执行一次巡检")
     args = parser.parse_args()
 
     print("═" * 60)
     print("  Sovereign Hunter V4.1: Macro Pulse")
-    print("  四猎场 · 宏观共振 · 每日 16:00 WITA 播报")
+    print("  双调度器 · 日报 16:00 WITA · 6h巡检 0/6/12/18 北京时间")
     print("═" * 60)
 
-    # 代理 + 交易所初始化（只做一次）
+    # ── 代理 + 交易所初始化（启动时做一次）───────────────────
     print("\n[A] 验证住宅代理...")
     proxy_ip = verify_proxy()
 
@@ -799,36 +1247,64 @@ def main():
         print(f"\n[FATAL] 市场加载失败: {e}")
         sys.exit(1)
 
+    # ── 立即执行模式 ──────────────────────────────────────────
     if args.now:
-        print("\n[--now 模式] 立即执行一次...\n")
+        print("\n[--now] 立即执行猎场日报...\n")
         run_once(proxy_ip, exchange)
         return
 
-    # ── 定时调度循环 ───────────────────────────────────────────
-    print(f"\n[调度] 等待每天 {DAILY_HOUR:02d}:00 巴厘岛时间（WITA = UTC+8）...")
-    print("  提示：启动时加 --now 参数可立即执行一次。\n")
+    if args.patrol:
+        print("\n[--patrol] 立即执行 6h 巡检...\n")
+        run_patrol(proxy_ip, exchange)
+        return
 
-    last_run_date = None   # 防止同一天重复触发
+    # ── 双调度循环 ────────────────────────────────────────────
+    patrol_hours_fmt = " / ".join(f"{h:02d}:00" for h in sorted(PATROL_HOURS))
+    print(f"\n[调度] 双定时器已挂起：")
+    print(f"  📊 6h 巡检  → {patrol_hours_fmt} 北京时间")
+    print(f"  📅 猎场日报 → {DAILY_HOUR:02d}:00 北京时间（WITA）")
+    print(f"  提示：--now 立即日报 / --patrol 立即巡检\n")
+
+    last_patrol_key  = None    # (date, hour) 防重复
+    last_daily_date  = None    # date 防重复
+
+    # ── 启动时打印第一个定时器排期 ───────────────────────────
+    now_bj = datetime.now(timezone.utc) + WITA
+    nxt    = _next_patrol_str(now_bj.hour)
+    print(f"  ⏰ 下次巡检：{nxt} 北京时间  "
+          f"下次日报：{DAILY_HOUR:02d}:00 北京时间")
 
     while True:
-        now_wita     = datetime.now(timezone.utc) + WITA
-        today        = now_wita.date()
-        current_hour = now_wita.hour
-        current_min  = now_wita.minute
+        now_utc  = datetime.now(timezone.utc)
+        now_bj   = now_utc + WITA
+        today_bj = now_bj.date()
+        h        = now_bj.hour
+        m        = now_bj.minute
 
-        if (current_hour == DAILY_HOUR and
-                current_min < 5 and          # 窗口期 5 分钟内触发
-                last_run_date != today):
-            print(f"\n[调度] {now_wita.strftime('%H:%M')} WITA — 触发每日播报")
+        # ── 6h 巡检 ───────────────────────────────────────────
+        patrol_key = (today_bj, h)
+        if (h in PATROL_HOURS and m < 5 and last_patrol_key != patrol_key):
+            print(f"\n[巡检] {now_bj.strftime('%H:%M')} BJ — 触发 6h 巡检报告")
+            try:
+                run_patrol(proxy_ip, exchange)
+            except Exception as e:
+                print(f"[ERROR] 巡检异常: {e}")
+                send_telegram(f"⚠️ V4.1 6h 巡检异常：{e}")
+            last_patrol_key = patrol_key
+            print(f"  ⏰ 下次巡检：{_next_patrol_str(h)} 北京时间")
+
+        # ── 每日 16:00 猎场日报（独立，不与巡检冲突）──────────
+        if (h == DAILY_HOUR and m < 5 and last_daily_date != today_bj):
+            print(f"\n[日报] {now_bj.strftime('%H:%M')} BJ — 触发猎场日报")
             try:
                 run_once(proxy_ip, exchange)
             except Exception as e:
-                print(f"[ERROR] 播报异常: {e}")
-                send_telegram(f"⚠️ Sovereign Hunter V4.1 播报异常：{e}")
-            last_run_date = today
-            print(f"\n[调度] 下次播报：明天 {DAILY_HOUR:02d}:00 WITA")
+                print(f"[ERROR] 日报异常: {e}")
+                send_telegram(f"⚠️ V4.1 日报异常：{e}")
+            last_daily_date = today_bj
+            print(f"  ⏰ 下次日报：明天 {DAILY_HOUR:02d}:00 BJ")
 
-        time.sleep(60)   # 每分钟检查一次
+        time.sleep(60)   # 每分钟唤醒一次检查
 
 
 if __name__ == "__main__":
