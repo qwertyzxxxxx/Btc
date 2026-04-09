@@ -20,6 +20,10 @@ author = "agent"
 task = "workflow.run"
 args = "Intelligence Hunter V2"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Intelligence Hunter V3"
+
 [[workflows.workflow]]
 name = "Intelligence Hunter V2"
 author = "agent"
@@ -31,6 +35,17 @@ outputType = "console"
 task = "shell.exec"
 args = "cd intelligence_hunter_v2 && python main.py"
 waitForPort = 5000
+
+[[workflows.workflow]]
+name = "Intelligence Hunter V3"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd intelligence_hunter_v3 && python main.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
 
 [agent]
 stack = "PNPM_WORKSPACE"
@@ -47,6 +62,10 @@ externalPort = 8080
 [[ports]]
 localPort = 8081
 externalPort = 80
+
+[[ports]]
+localPort = 8082
+externalPort = 3000
 
 [nix]
 channel = "stable-25_05"
