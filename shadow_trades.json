@@ -1,0 +1,34 @@
+[
+  {
+    "id": "bf115522",
+    "symbol": "XRP/USDT:USDT",
+    "entry_price": 1.3445,
+    "tp1": 1.3996244999999998,
+    "tp2": 1.4493710000000002,
+    "sl": 1.3108875,
+    "score": 75,
+    "reason": "XRP突破三角形，机构需求受ETF影响仍有支撑",
+    "opened_at": "2026-04-10T00:53:38.781759+00:00",
+    "status": "open",
+    "pnl_pct": null,
+    "closed_at": null,
+    "factors": [],
+    "track": ""
+  },
+  {
+    "id": "cd05a95f",
+    "symbol": "A/USDT:USDT",
+    "entry_price": 0.07914,
+    "tp1": 0.08103936,
+    "tp2": 0.08304160199999999,
+    "sl": 0.07704279,
+    "score": 85,
+    "reason": "XRP利空不跌反涨，XRP分析师看涨，买盘强劲。",
+    "opened_at": "2026-04-10T00:53:41.911969+00:00",
+    "status": "open",
+    "pnl_pct": null,
+    "closed_at": null,
+    "factors": [],
+    "track": ""
+  }
+]

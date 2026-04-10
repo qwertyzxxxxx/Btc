@@ -900,33 +900,59 @@ def build_daily_report(
 # ══════════════════════════════════════════════════════════════
 # Telegram 发送（分段 + 自动重试 3 次）
 # ══════════════════════════════════════════════════════════════
+def _strip_html_tags(text: str) -> str:
+    """移除所有 HTML 标签，转为纯文本（Telegram fallback 用）。"""
+    import re as _re
+    clean = _re.sub(r'<[^>]+>', '', text)
+    # 还原常用 HTML 实体
+    clean = clean.replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+    clean = clean.replace('&quot;', '"').replace('&#39;', "'")
+    return clean
+
+
 def send_telegram(text: str, max_retries: int = 3) -> bool:
     """
     发送 Telegram 消息；超过 4000 字自动分段。
     单段最多重试 max_retries 次（指数退避），全部成功返回 True。
+    V7.0：HTML 解析失败时自动降级为纯文本重发，确保消息必达。
     """
     MAX    = 4000
     chunks = [text[i:i + MAX] for i in range(0, len(text), MAX)]
     all_ok = True
 
     for idx, chunk in enumerate(chunks):
-        sent = False
+        sent       = False
+        html_failed = False   # 标记 HTML 模式是否失败
+
         for attempt in range(1, max_retries + 1):
             try:
+                # HTML 模式失败过则用纯文本降级
+                payload_text = _strip_html_tags(chunk) if html_failed else chunk
+                parse_mode   = None if html_failed else "HTML"
+                payload = {"chat_id": TG_CHAT_ID, "text": payload_text}
+                if parse_mode:
+                    payload["parse_mode"] = parse_mode
+
                 resp = requests.post(
                     f"{TG_API_URL}/sendMessage",
-                    json={"chat_id": TG_CHAT_ID,
-                          "text"   : chunk,
-                          "parse_mode": "HTML"},
+                    json=payload,
                     timeout=15,
                 )
                 if resp.ok:
-                    print(f"[OK] Telegram 段{idx+1}/{len(chunks)} 已发送")
+                    mode_tag = "[纯文本]" if html_failed else "[HTML]"
+                    print(f"[OK] Telegram 段{idx+1}/{len(chunks)} 已发送{mode_tag}")
                     sent = True
                     break
                 else:
+                    err_text = resp.text[:120]
                     print(f"[WARN] Telegram 段{idx+1} 第{attempt}次失败 "
-                          f"{resp.status_code}: {resp.text[:100]}")
+                          f"{resp.status_code}: {err_text}")
+                    # 检测 HTML 解析错误 → 降级到纯文本
+                    if resp.status_code == 400 and (
+                        "parse entities" in err_text or "Unsupported" in err_text
+                    ):
+                        print(f"  → HTML 解析错误，下次尝试降级为纯文本")
+                        html_failed = True
             except Exception as e:
                 print(f"[WARN] Telegram 段{idx+1} 第{attempt}次异常: {e}")
 
@@ -1693,10 +1719,10 @@ def study_alts(
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
-    best_sym = best_alt.get("ccxt_symbol", top_gainer.get("ccxt_symbol", "")) if (
-               best_alt or top_gainer) else ""
-    best_pct = best_alt.get("pct", top_gainer.get("pct", 0)) if (
-               best_alt or top_gainer) else 0
+    # V7.0 修复：best_alt 可能为 None，top_gainer 可能为 {}，须分别判断
+    _ref = best_alt if best_alt else (top_gainer if top_gainer else {})
+    best_sym = _ref.get("ccxt_symbol", "")
+    best_pct = _ref.get("pct", 0)
     return {
         "track"        : "alts",
         "label"        : "山寨 AltRank",
