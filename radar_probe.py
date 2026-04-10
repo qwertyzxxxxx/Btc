@@ -127,6 +127,19 @@ VAS_MIN_PCT           = 0.05   # 动态仓位：最低 5% 本金
 VAS_MAX_PCT           = 0.20   # 动态仓位：最高 20% 本金
 MTF_PENALTY           = 15     # 多周期趋势未对齐时强制扣分
 
+# V10.0 集成主权版
+WHALE_SCORE_THRESHOLD = 100_000   # 巨鲸博弈评分：单笔 > $100k USDT（V9 升级）
+REGIME_WAR_WTI_THRES  = 2.0       # 战争/避险模式触发：WTI 波动 > 2%
+REGIME_HUNT_BTC_RANGE = 1.5       # 妖币猎杀：BTC 24h 振幅 < 1.5%（横盘）
+REGIME_HUNT_ALT_COUNT = 3         # 妖币猎杀：至少 N 个山寨涨幅 > 10%
+LIQ_SCAN_LIMIT        = 100       # 清算热力图：每次拉取订单数
+LIQ_DANGER_USDT       = 300_000   # 密集爆仓区阈值：$300k USDT 以上视为危险区
+GEO_CRISIS_KEYWORDS   = [         # 地缘危机高权重关键词（超集）
+    "iran","russia","war","airstrike","missile","sanctions","opec",
+    "hormuz","strait","nuclear","military","attack","conflict",
+    "ukraine","nato","taiwan","blockade","oil embargo",
+]
+
 # 交易参数
 INITIAL_CAPITAL = 5_000  # USDT
 TRADE_PCT       = 0.10
@@ -1068,6 +1081,111 @@ def get_6h_trend(exchange: ccxt.binance, symbol: str) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
+# V10.0 基础 Helper — OI / 资金费率 / RVOL / 避险系数
+# ══════════════════════════════════════════════════════════════
+def get_open_interest(symbol: str) -> dict:
+    """
+    从 Binance Futures 公开 API 获取合约持仓量（OI）。
+    返回: {oi: float, oi_change_pct: float, available: bool}
+    """
+    raw = symbol.replace("/USDT:USDT", "USDT").replace("/", "")
+    try:
+        r1 = requests.get(
+            "https://fapi.binance.com/fapi/v1/openInterest",
+            params={"symbol": raw}, proxies=PROXIES, timeout=8,
+        )
+        if r1.status_code != 200:
+            return {"available": False}
+        oi_now = float(r1.json().get("openInterest", 0))
+
+        # 取 1h 前 OI（history endpoint）
+        r2 = requests.get(
+            "https://fapi.binance.com/futures/data/openInterestHist",
+            params={"symbol": raw, "period": "1h", "limit": 25},
+            proxies=PROXIES, timeout=8,
+        )
+        oi_change_pct = 0.0
+        if r2.status_code == 200:
+            hist = r2.json()
+            if len(hist) >= 2:
+                oi_old = float(hist[0].get("sumOpenInterest", oi_now))
+                if oi_old > 0:
+                    oi_change_pct = (oi_now - oi_old) / oi_old * 100
+        return {"available": True, "oi": oi_now,
+                "oi_change_pct": round(oi_change_pct, 2)}
+    except Exception as e:
+        print(f"  [WARN] OI {symbol}: {e}")
+        return {"available": False}
+
+
+def get_funding_rate(symbol: str) -> dict:
+    """
+    从 Binance Futures 获取当前资金费率。
+    返回: {rate: float (%), available: bool}
+    正资金费率→多头支付→多头过热；负→空头过热。
+    """
+    raw = symbol.replace("/USDT:USDT", "USDT").replace("/", "")
+    try:
+        r = requests.get(
+            "https://fapi.binance.com/fapi/v1/premiumIndex",
+            params={"symbol": raw}, proxies=PROXIES, timeout=8,
+        )
+        if r.status_code != 200:
+            return {"available": False}
+        rate_raw = float(r.json().get("lastFundingRate", 0))
+        return {"available": True, "rate": round(rate_raw * 100, 4)}
+    except Exception as e:
+        print(f"  [WARN] 资金费率 {symbol}: {e}")
+        return {"available": False}
+
+
+def get_rvol(exchange: ccxt.binance, symbol: str, lookback: int = 20) -> dict:
+    """
+    计算相对成交量 RVOL（当前成交量 / N 根 K 线均值）。
+    RVOL > 2.0 → 显著放量；> 3.0 → 爆量。
+    返回: {rvol: float, vol_now: float, vol_avg: float, available: bool}
+    """
+    try:
+        ohlcv = exchange.fetch_ohlcv(symbol, "1h", limit=lookback + 1)
+        if len(ohlcv) < 5:
+            return {"available": False}
+        vols     = [c[5] for c in ohlcv]
+        vol_now  = vols[-1]
+        vol_avg  = sum(vols[:-1]) / max(len(vols) - 1, 1)
+        rvol     = vol_now / vol_avg if vol_avg > 0 else 1.0
+        return {"available": True, "rvol": round(rvol, 2),
+                "vol_now": vol_now, "vol_avg": vol_avg}
+    except Exception as e:
+        print(f"  [WARN] RVOL {symbol}: {e}")
+        return {"available": False}
+
+
+def get_risk_aversion_coef(macro_mkt: dict, news_items: list[dict]) -> float:
+    """
+    计算实时避险情绪系数 [0.0 – 1.0]。
+    多个因子叠加：WTI 暴涨 + DXY 上涨 + 地缘危机新闻 → 系数升高。
+    """
+    coef = 0.0
+    wti_pct = abs(macro_mkt.get("wti_pct", 0)) if macro_mkt else 0
+    dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+
+    if wti_pct > 3.0:   coef += 0.40
+    elif wti_pct > 1.5: coef += 0.20
+
+    if dxy_pct > 0.5:   coef += 0.20
+    elif dxy_pct > 0.2: coef += 0.10
+
+    geo_hits = sum(
+        1 for n in news_items[:10]
+        for kw in GEO_CRISIS_KEYWORDS
+        if kw in (n.get("title","") + n.get("domain","")).lower()
+    )
+    coef += min(0.40, geo_hits * 0.08)  # 每条危机新闻 +0.08，上限 0.4
+
+    return min(1.0, round(coef, 2))
+
+
+# ══════════════════════════════════════════════════════════════
 # 巡检模块 B：Binance 合约账户余额
 # ══════════════════════════════════════════════════════════════
 def get_account_balance() -> dict:
@@ -1611,14 +1729,17 @@ def study_mainstream(
     macro_mkt  : dict,
     weights    : dict[str, float],
     mtf_data   : dict | None = None,   # V7.0 MTF 三维周期数据
+    oi_data    : dict | None = None,   # V10.0 合约持仓量 OI
+    fund_data  : dict | None = None,   # V10.0 资金费率
+    regime     : dict | None = None,   # V10.0 市场机制
 ) -> dict:
     """
-    主流币赛道分析 (BTC / ETH / SOL)。
-    5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
-    V7.0：加入 MTF [15m/1h/4h] 三维周期审计，非对齐强制 -15 分。
+    V10.0 主流币赛道分析 (BTC / ETH / SOL)。
+    核心指标：OI 异动 + 资金费率 + ETF 代理流向 + BTC 动量 + DXY
+    5 个核心因子 → 逻辑脱钩，不依赖山寨/美股比较。
     """
-    FACTORS = ["btc_up_1pct", "eth_btc_corr", "sol_outperf",
-               "btc_6h_trend", "dxy_weakening"]
+    FACTORS = ["oi_surge", "funding_bullish", "btc_momentum",
+               "etf_proxy_inflow", "dxy_weakening"]
 
     btc = next((x for x in class1 if x["symbol"] == "BTC"), {})
     eth = next((x for x in class1 if x["symbol"] == "ETH"), {})
@@ -1629,16 +1750,31 @@ def study_mainstream(
     btc_6h  = trends_6h.get("BTC", {}).get("pct_6h") or 0
     dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
 
+    # V10.0 OI 持仓量异动（24h OI 增长 > +3% = 资金流入信号）
+    oi_chg  = oi_data.get("oi_change_pct", 0) if oi_data and oi_data.get("available") else 0
+    # V10.0 资金费率（0% ~ +0.05% 为健康多头；>0.1% 过热；负值 = 空头主导）
+    fund_rt = fund_data.get("rate", 0) if fund_data and fund_data.get("available") else 0
+    # ETF 代理流向：BTC 24h 涨幅 + 成交量倍率（BTC 独立上涨暗示机构资金流入）
+    btc_vol_surge = btc.get("volume_usd", 0) > 5_000_000_000  # $5B+日成交为机构级
+
     met = []
-    if btc_pct > 1.0:                              met.append("btc_up_1pct")
-    if eth_pct > 0 and abs(eth_pct - btc_pct) < 3: met.append("eth_btc_corr")
-    if sol_pct > eth_pct and sol_pct > 0:           met.append("sol_outperf")
-    if btc_6h > 0.3:                               met.append("btc_6h_trend")
-    if dxy_pct < -DXY_SURGE_THRES:                 met.append("dxy_weakening")
+    if oi_chg > 3.0:                          met.append("oi_surge")
+    if -0.01 <= fund_rt <= 0.05:              met.append("funding_bullish")   # 不过热也不熊
+    if btc_6h > 0.3:                          met.append("btc_momentum")
+    if btc_pct > 1.0 and btc_vol_surge:       met.append("etf_proxy_inflow")
+    if dxy_pct < -DXY_SURGE_THRES:            met.append("dxy_weakening")
 
     cnt, total, base_score = _factor_score(met, FACTORS, weights)
 
-    # V7.0 MTF 周期审计惩罚
+    # V10.0 战争模式：能源/黄金权重提升时，主流抵抗力保持
+    regime_note = ""
+    if regime:
+        if regime.get("regime") == "war":
+            regime_note = " [⚔️战争模式]"
+        elif regime.get("regime") == "hunt":
+            regime_note = " [🎯妖币模式]"
+
+    # V7.0 MTF 周期审计（战争/妖币模式不免罚主流）
     mtf_note = ""
     mtf_penalty_applied = 0
     if mtf_data:
@@ -1646,18 +1782,20 @@ def study_mainstream(
         if aligned < 3:
             mtf_penalty_applied = MTF_PENALTY * (3 - aligned) // 2
             base_score = max(0, base_score - mtf_penalty_applied)
-            mtf_note = (f" [MTF {aligned}/3 ⚠️-{mtf_penalty_applied}分]"
+            mtf_note = (f" [MTF {aligned}/3 -{mtf_penalty_applied}]"
                         f" 15m={'✓' if mtf_data.get('tf_15m') else '✗'} "
                         f"1h={'✓' if mtf_data.get('tf_1h') else '✗'} "
                         f"4h={'✓' if mtf_data.get('tf_4h') else '✗'}")
         else:
-            mtf_note = " [MTF 3/3 ✅]"
+            mtf_note = " [MTF 3/3✓]"
 
     score = base_score
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
     signal_sym = "BTC/USDT:USDT" if btc_pct >= eth_pct else "ETH/USDT:USDT"
+    oi_str = f"  OI {oi_chg:+.1f}%" if oi_data and oi_data.get("available") else ""
+    fund_str = f"  资金费{fund_rt:+.3f}%" if fund_data and fund_data.get("available") else ""
     return {
         "track"        : "mainstream",
         "label"        : "主流 BTC/ETH/SOL",
@@ -1668,7 +1806,8 @@ def study_mainstream(
         "signal"       : signal_sym,
         "is_confluent" : grade == "A",
         "mtf_note"     : mtf_note,
-        "summary"      : f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%{mtf_note}",
+        "summary"      : (f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%"
+                          f"{oi_str}{fund_str}{mtf_note}{regime_note}"),
     }
 
 
@@ -1678,54 +1817,83 @@ def study_alts(
     gainers      : list[dict],
     weights      : dict[str, float],
     mtf_data     : dict | None = None,   # V7.0 MTF 三维周期数据
+    rvol_data    : dict | None = None,   # V10.0 相对成交量 RVOL
+    whale_hits   : list[dict] | None = None,  # V10.0 巨鲸扫货数据
+    regime       : dict | None = None,   # V10.0 市场机制
 ) -> dict:
     """
-    山寨币赛道分析（AltRank + 社交 + 新闻 + 热点涨幅）。
-    5 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
-    V7.0：加入 MTF [15m/1h/4h] 三维周期审计，非对齐强制 -15 分。
+    V10.0 山寨币赛道分析 — 彻底脱钩 BTC/美股。
+    核心指标：RVOL(相对成交量) + 社交脉搏 + 盘口大单 + AltRank精英 + 动量突破
+    独立逻辑：只要山寨自身爆发，必须给出 A 级信号。
     """
-    FACTORS = ["altrank_hit", "social_dominance", "news_coverage",
-               "sentiment_high", "gainer_vol_ok"]
+    FACTORS = ["rvol_surge", "social_pulse", "large_order_flow",
+               "altrank_elite", "momentum_breakout"]
 
     best_alt   = next((c for c in patrol_social if c.get("in_ambush")), None)
     top_gainer = gainers[0] if gainers else {}
 
+    # RVOL 爆量：当前成交量 > 均值 2.0 倍
+    rvol_val = rvol_data.get("rvol", 1.0) if rvol_data and rvol_data.get("available") else 1.0
+    # 社交脉搏：社交主导度 > 1.5% 或情绪 > 68
+    social_dom  = best_alt.get("social_dominance", 0) if best_alt else 0
+    sentiment   = best_alt.get("sentiment", 0) if best_alt else 0
+    # 盘口大单：巨鲸在该币有买入动作
+    alt_sym_raw = (_ref_raw := (best_alt.get("ccxt_symbol") if best_alt else (
+                   top_gainer.get("ccxt_symbol") if top_gainer else "")))
+    whale_buy_hit = any(
+        wh.get("side") == "BUY" and wh.get("symbol") == alt_sym_raw
+        for wh in (whale_hits or [])
+    )
+    # AltRank 精英：AltRank < 20（顶级社交动量）
+    alt_rank = best_alt.get("alt_rank", 9999) if best_alt else 9999
+    # 动量突破：24h 涨幅 > 8%（强势突破）
+    top_pct = top_gainer.get("pct", 0) if top_gainer else 0
+
     met = []
-    if best_alt:                                              met.append("altrank_hit")
-    if best_alt and best_alt.get("social_dominance", 0) > 2: met.append("social_dominance")
-    if any(kw in " ".join(n.get("title","") for n in news_items[:5]).lower()
-           for kw in ["crypto","bitcoin","altcoin","defi","layer"]):
-                                                              met.append("news_coverage")
-    if best_alt and best_alt.get("sentiment", 0) > 68:       met.append("sentiment_high")
-    if top_gainer.get("volume_usd", 0) > CLASS4_VOL_MIN * 2: met.append("gainer_vol_ok")
+    if rvol_val >= 2.0:                                      met.append("rvol_surge")
+    if social_dom > 1.5 or sentiment > 68:                   met.append("social_pulse")
+    if whale_buy_hit or top_gainer.get("volume_usd", 0) > CLASS4_VOL_MIN * 3:
+                                                             met.append("large_order_flow")
+    if alt_rank < 20:                                        met.append("altrank_elite")
+    if top_pct > 8.0:                                        met.append("momentum_breakout")
 
     cnt, total, base_score = _factor_score(met, FACTORS, weights)
 
-    # V7.0 MTF 周期审计惩罚
+    # V10.0 妖币猎杀模式：放宽 4h MTF 要求（只需 15m+1h 共振）
     mtf_note = ""
+    relax_mtf = regime.get("relax_mtf", False) if regime else False
     if mtf_data:
         aligned = mtf_data.get("aligned", 3)
-        if aligned < 3:
-            penalty = MTF_PENALTY * (3 - aligned) // 2
+        # 妖币模式：只要 15m+1h 对齐（≥2）就不惩罚
+        effective_gate = 2 if relax_mtf else 3
+        if aligned < effective_gate:
+            penalty = MTF_PENALTY * (effective_gate - aligned) // 2
             base_score = max(0, base_score - penalty)
-            mtf_note = (f" [MTF {aligned}/3 ⚠️-{penalty}分]"
+            mode_tag = "[猎杀模式2/3✓]" if relax_mtf else f"[MTF {aligned}/3 -{penalty}]"
+            mtf_note = (f" {mode_tag}"
                         f" 15m={'✓' if mtf_data.get('tf_15m') else '✗'} "
                         f"1h={'✓' if mtf_data.get('tf_1h') else '✗'} "
                         f"4h={'✓' if mtf_data.get('tf_4h') else '✗'}")
         else:
-            mtf_note = " [MTF 3/3 ✅]"
+            mtf_note = " [MTF✓]"
 
-    score = base_score
+    # V10.0 妖币猎杀模式：alt_suppress 倍率
+    if regime and regime.get("regime") == "hunt":
+        base_score = min(100, base_score * regime.get("alt_suppress", 1.0))
+    elif regime and regime.get("regime") == "war":
+        base_score = max(0, base_score * regime.get("alt_suppress", 1.0))
+
+    score = round(base_score, 1)
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
-    # V7.0 修复：best_alt 可能为 None，top_gainer 可能为 {}，须分别判断
     _ref = best_alt if best_alt else (top_gainer if top_gainer else {})
     best_sym = _ref.get("ccxt_symbol", "")
     best_pct = _ref.get("pct", 0)
+    rvol_str = f"  RVOL×{rvol_val:.1f}" if rvol_data and rvol_data.get("available") else ""
     return {
         "track"        : "alts",
-        "label"        : "山寨 AltRank",
+        "label"        : "山寨 独立逻辑",
         "score"        : score,
         "factors_met"  : met,
         "factors_total": total,
@@ -1733,43 +1901,63 @@ def study_alts(
         "signal"       : best_sym,
         "is_confluent" : grade == "A",
         "mtf_note"     : mtf_note,
-        "summary"      : ((f"{best_alt['symbol']} AltRank#{best_alt['alt_rank']} "
-                           f"{best_pct:+.2f}%") if best_alt else "无 AltRank<30 命中") + mtf_note,
+        "summary"      : ((f"{best_alt['symbol']} AltRank#{alt_rank} "
+                           f"{best_pct:+.2f}%") if best_alt else
+                          (f"{top_gainer.get('symbol','?')} {top_pct:+.2f}%"
+                           if top_gainer else "无山寨爆发信号")
+                          ) + rvol_str + mtf_note,
     }
 
 
 def study_oil(
-    macro_mkt : dict,
-    news_items: list[dict],
-    weights   : dict[str, float],
+    macro_mkt   : dict,
+    news_items  : list[dict],
+    weights     : dict[str, float],
+    risk_coef   : float = 0.0,   # V10.0 避险系数 [0-1]
+    regime      : dict | None = None,
 ) -> dict:
     """
-    原油能源赛道分析（WTI + DXY + 地缘新闻）。
-    4 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    V10.0 原油能源赛道分析 — 地缘危机 + 避险情绪主导。
+    核心指标：地缘危机关键词 + 避险系数 + WTI 暴涨 + 能源分歧（与加密反向）
+    战争/避险模式下权重自动 ×2.0。
     """
-    FACTORS = ["wti_trending", "dxy_inverse", "geo_news_hit", "wti_above_threshold"]
+    FACTORS = ["geo_crisis_hit", "risk_aversion_high", "wti_spike", "energy_diverge"]
 
     wti_pct = macro_mkt.get("wti_pct", 0) if macro_mkt else 0
     dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
     wti_ok  = macro_mkt.get("wti_ok", False) if macro_mkt else False
+    wti_p   = macro_mkt.get("wti_price", 0) if macro_mkt else 0
 
-    geo_news_hit = any(
+    # 地缘危机新闻命中（超集关键词）
+    geo_crisis_hit = any(
         kw in (n.get("title","") + n.get("domain","")).lower()
-        for n in news_items[:10]
-        for kw in _HORMUZ_KEYWORDS
+        for n in news_items[:12]
+        for kw in GEO_CRISIS_KEYWORDS
     )
+    # 能源分歧：WTI 上涨而 BTC/DXY 疲软（真正的避险资金流入能源）
+    energy_diverge = wti_pct > 2.0 and dxy_pct > 0
 
     met = []
-    if wti_ok and abs(wti_pct) > 1.5:    met.append("wti_trending")
-    if dxy_pct < 0:                       met.append("dxy_inverse")
-    if geo_news_hit:                      met.append("geo_news_hit")
-    if wti_ok and abs(wti_pct) > WTI_VOL_THRES: met.append("wti_above_threshold")
+    if geo_crisis_hit:                           met.append("geo_crisis_hit")
+    if risk_coef >= 0.4:                         met.append("risk_aversion_high")
+    if wti_ok and abs(wti_pct) >= REGIME_WAR_WTI_THRES: met.append("wti_spike")
+    if energy_diverge:                           met.append("energy_diverge")
 
-    cnt, total, score = _factor_score(met, FACTORS, weights)
+    cnt, total, base_score = _factor_score(met, FACTORS, weights)
+
+    # V10.0 战争模式：能源赛道权重加乘
+    regime_boost = 1.0
+    regime_note  = ""
+    if regime:
+        regime_boost = regime.get("oil_boost", 1.0)
+        if regime_boost > 1.0:
+            regime_note = f" [⚔️战争+{regime_boost:.0f}x]"
+    base_score = min(100, base_score * regime_boost)
+
+    score = round(base_score, 1)
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
-    wti_p = macro_mkt.get("wti_price", 0) if macro_mkt else 0
     return {
         "track"        : "oil",
         "label"        : "原油 WTI/能源",
@@ -1779,7 +1967,8 @@ def study_oil(
         "grade"        : grade,
         "signal"       : "WTI/USD (参考)",
         "is_confluent" : grade == "A",
-        "summary"      : f"WTI ${wti_p:.2f}  {wti_pct:+.2f}%  DXY {dxy_pct:+.2f}%",
+        "summary"      : (f"WTI ${wti_p:.2f}  {wti_pct:+.2f}%  避险={risk_coef:.2f}"
+                          f"  DXY {dxy_pct:+.2f}%{regime_note}"),
     }
 
 
@@ -1828,31 +2017,57 @@ def study_gold(
     macro_state : dict,
     macro_mkt   : dict,
     weights     : dict[str, float],
+    news_items  : list[dict] | None = None,   # V10.0 地缘新闻
+    risk_coef   : float = 0.0,                # V10.0 避险系数
+    regime      : dict | None = None,         # V10.0 市场机制
 ) -> dict:
     """
-    黄金赛道分析（XAUT/PAXG + 宏观对冲逻辑）。
-    4 个核心因子，满足 ≥3 + 加权分 ≥90 → A 级。
+    V10.0 黄金赛道分析 — 地缘避险主导。
+    核心指标：地缘安全港 + 避险系数 + 黄金突破 + 美元逃离
+    战争/避险模式下权重自动 ×1.8。
     """
-    FACTORS = ["gold_up", "dxy_weak_gold", "gold_btc_corr", "gold_vol_ok"]
+    FACTORS = ["geo_safe_haven", "risk_aversion_high", "gold_breakout", "dxy_dollar_flee"]
 
-    gold_pct  = class3.get("pct", 0)
-    gold_vol  = class3.get("volume_usd", 0)
-    gold_avail= class3.get("available", False)
-    btc_pct   = macro_state.get("btc_pct", 0)
-    dxy_pct   = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+    gold_pct   = class3.get("pct", 0)
+    gold_vol   = class3.get("volume_usd", 0)
+    gold_avail = class3.get("available", False)
+    dxy_pct    = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+    gold_sym   = class3.get("symbol", "XAUT")
+    gold_price = class3.get("price", 0)
+
+    # 地缘安全港关键词（含安全港相关词）
+    safe_kws = GEO_CRISIS_KEYWORDS + ["gold","safe haven","hedge","refuge","inflation"]
+    geo_safe_hit = any(
+        kw in (n.get("title","") + n.get("domain","")).lower()
+        for n in (news_items or [])[:12]
+        for kw in safe_kws
+    )
+    # 黄金突破：涨幅 > GOLD_UP_THRES 且有足够流动性
+    gold_breakout = gold_pct > GOLD_UP_THRES and gold_avail and gold_vol > 5_000_000
+    # 美元逃离：DXY 明显下跌（机构减持美元换黄金）
+    dollar_flee   = dxy_pct < -DXY_SURGE_THRES
 
     met = []
-    if gold_pct > GOLD_UP_THRES:               met.append("gold_up")
-    if dxy_pct < -DXY_SURGE_THRES:             met.append("dxy_weak_gold")
-    if gold_pct > 0 and btc_pct > 0:           met.append("gold_btc_corr")
-    if gold_avail and gold_vol > 5_000_000:    met.append("gold_vol_ok")
+    if geo_safe_hit:      met.append("geo_safe_haven")
+    if risk_coef >= 0.3:  met.append("risk_aversion_high")
+    if gold_breakout:     met.append("gold_breakout")
+    if dollar_flee:       met.append("dxy_dollar_flee")
 
-    cnt, total, score = _factor_score(met, FACTORS, weights)
+    cnt, total, base_score = _factor_score(met, FACTORS, weights)
+
+    # V10.0 战争模式：黄金赛道权重加乘
+    regime_boost = 1.0
+    regime_note  = ""
+    if regime:
+        regime_boost = regime.get("gold_boost", 1.0)
+        if regime_boost > 1.0:
+            regime_note = f" [⚔️避险+{regime_boost:.1f}x]"
+    base_score = min(100, base_score * regime_boost)
+
+    score = round(base_score, 1)
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
-    gold_sym  = class3.get("symbol", "XAUT")
-    gold_price= class3.get("price", 0)
     return {
         "track"        : "gold",
         "label"        : f"黄金 {gold_sym}",
@@ -1862,8 +2077,8 @@ def study_gold(
         "grade"        : grade,
         "signal"       : class3.get("ccxt_symbol", "XAUT/USDT:USDT"),
         "is_confluent" : grade == "A",
-        "summary"      : f"{gold_sym} ${gold_price:,.0f}  {gold_pct:+.2f}%  "
-                         f"DXY {dxy_pct:+.2f}%",
+        "summary"      : (f"{gold_sym} ${gold_price:,.0f}  {gold_pct:+.2f}%  "
+                          f"避险={risk_coef:.2f}  DXY {dxy_pct:+.2f}%{regime_note}"),
     }
 
 
@@ -2010,12 +2225,15 @@ def scan_whale_pulse(symbols: list[str]) -> list[dict]:
             whale_buys = whale_sells = 0
             whale_buy_vol = whale_sell_vol = 0.0
 
+            max_single_usdt = 0.0
             for t in trades:
                 qty   = float(t.get("q", 0))
                 price = float(t.get("p", 0))
                 usdt  = qty * price
                 if usdt < WHALE_THRESHOLD_USDT:
                     continue
+                if usdt > max_single_usdt:
+                    max_single_usdt = usdt
                 is_sell = t.get("m", False)   # maker = seller
                 if is_sell:
                     whale_sells   += 1
@@ -2026,15 +2244,18 @@ def scan_whale_pulse(symbols: list[str]) -> list[dict]:
 
             if whale_buys + whale_sells > 0:
                 dominant_side = "BUY" if whale_buy_vol >= whale_sell_vol else "SELL"
+                # V10.0: usdt = max single trade size，用于 $100k 博弈评分分级
                 results.append({
-                    "symbol"   : sym_ccxt,
-                    "raw_sym"  : raw,
-                    "side"     : dominant_side,
-                    "buy_vol"  : round(whale_buy_vol / 1000, 1),
-                    "sell_vol" : round(whale_sell_vol / 1000, 1),
-                    "count"    : whale_buys + whale_sells,
+                    "symbol"         : sym_ccxt,
+                    "raw_sym"        : raw,
+                    "side"           : dominant_side,
+                    "buy_vol"        : round(whale_buy_vol / 1000, 1),
+                    "sell_vol"       : round(whale_sell_vol / 1000, 1),
+                    "count"          : whale_buys + whale_sells,
+                    "usdt"           : max_single_usdt,  # V10.0 最大单笔金额
                 })
-                print(f"  [🐳 巨鲸] {raw}  {dominant_side}  "
+                tier = "🔥 超大单" if max_single_usdt >= WHALE_SCORE_THRESHOLD else "大单"
+                print(f"  [🐳 巨鲸] {raw}  {dominant_side}  {tier} "
                       f"买{whale_buy_vol/1000:.0f}k  卖{whale_sell_vol/1000:.0f}k USDT")
         except Exception as e:
             print(f"  [WARN] Whale {sym_ccxt}: {e}")
@@ -2135,6 +2356,162 @@ def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
         )
         send_telegram(msg)
         print(f"  [🧹 清道夫] 已推送平仓建议 → {a['symbol']}")
+
+
+# ══════════════════════════════════════════════════════════════
+# V10.0 ⑥ 市场机制切换（V9 掠食者-机制检测）
+# ══════════════════════════════════════════════════════════════
+def market_regime_switch(
+    macro_mkt : dict,
+    class1    : list[dict],
+    gainers   : list[dict],
+) -> dict:
+    """
+    V10.0 自动市场机制切换：
+    ① 战争/避险模式：WTI 波动 > 2% → 能源/黄金权重 ×2.0，山寨评分 ×0.5
+    ② 妖币猎杀模式：BTC 横盘(<1.5%) + 多个山寨爆发 → 山寨权重 ×1.5，放宽 4h MTF
+    ③ 正常模式：均等权重
+    返回 regime dict 供 study_* 函数使用。
+    """
+    wti_pct = abs(macro_mkt.get("wti_pct", 0)) if macro_mkt else 0
+    dxy_pct = macro_mkt.get("dxy_pct", 0) if macro_mkt else 0
+
+    btc = next((x for x in class1 if x["symbol"] == "BTC"), {})
+    btc_24h_pct = abs(btc.get("pct", 0))
+
+    # ━━ 检测①：战争/避险模式 ━━
+    war_triggered = wti_pct >= REGIME_WAR_WTI_THRES
+    if war_triggered:
+        return {
+            "regime"      : "war",
+            "description" : (f"⚔️ 战争/避险模式 已激活"
+                             f" [WTI波动 {wti_pct:.2f}% ≥ {REGIME_WAR_WTI_THRES}%]"
+                             f" → 能源/黄金优先，山寨压制"),
+            "oil_boost"   : 2.0,    # 原油权重 ×2.0
+            "gold_boost"  : 1.8,    # 黄金权重 ×1.8
+            "alt_suppress": 0.5,    # 山寨评分 ×0.5 压制
+            "relax_mtf"   : False,  # 不放宽 MTF
+        }
+
+    # ━━ 检测②：妖币猎杀模式 ━━
+    alt_surge_count = sum(1 for g in gainers if g.get("pct", 0) > 10)
+    hunt_triggered  = (btc_24h_pct < REGIME_HUNT_BTC_RANGE
+                       and alt_surge_count >= REGIME_HUNT_ALT_COUNT)
+    if hunt_triggered:
+        return {
+            "regime"      : "hunt",
+            "description" : (f"🎯 妖币猎杀模式 已激活"
+                             f" [BTC 24h={btc_24h_pct:.2f}% 横盘, "
+                             f"{alt_surge_count}个山寨涨>10%]"
+                             f" → 山寨非对称进攻，放宽4h MTF"),
+            "oil_boost"   : 0.8,    # 能源赛道权重降低
+            "gold_boost"  : 0.8,    # 黄金权重降低
+            "alt_suppress": 1.5,    # 山寨评分 ×1.5 加权
+            "relax_mtf"   : True,   # 只需 15m+1h 对齐（≥2）
+        }
+
+    # ━━ 正常模式 ━━
+    return {
+        "regime"      : "normal",
+        "description" : "🟢 正常市场模式 [WTI/BTC 均无极端信号] → 均等权重",
+        "oil_boost"   : 1.0,
+        "gold_boost"  : 1.0,
+        "alt_suppress": 1.0,
+        "relax_mtf"   : False,
+    }
+
+
+# ══════════════════════════════════════════════════════════════
+# V10.0 ⑦ 清算热力图 (V9 掠食者-博弈审计)
+# ══════════════════════════════════════════════════════════════
+def liquidation_map_scan(
+    symbols    : list[str],
+    price_dict : dict[str, float],
+) -> list[dict]:
+    """
+    V10.0 清算热力图：扫描 Binance Futures 最近爆仓订单，
+    识别价格附近的高杠杆爆仓密集区。
+    当价格杀入密集区且成交量收缩 → 给出'反向狩猎'指令。
+    返回 liq_results 列表，每项包含：
+      {symbol, nearest_liq_zone, liq_density_usdt, is_danger_zone, hunt_signal, side}
+    """
+    results = []
+    for sym in symbols[:6]:  # 最多扫 6 个标的，控制耗时
+        raw = sym.replace("/USDT:USDT", "USDT").replace("/", "")
+        try:
+            r = requests.get(
+                "https://fapi.binance.com/fapi/v1/allForceOrders",
+                params={"symbol": raw, "limit": LIQ_SCAN_LIMIT},
+                proxies=PROXIES, timeout=10,
+            )
+            if r.status_code != 200:
+                continue
+            orders = r.json()
+            if not orders:
+                continue
+
+            # 把爆仓订单按价格区间（0.5%）聚合 → 找密集区
+            liq_zones: dict[float, dict] = {}
+            for o in orders:
+                avg_price = float(o.get("averagePrice", 0))
+                qty       = float(o.get("executedQty", 0))
+                side      = o.get("side", "")  # "BUY" = 空头爆仓; "SELL" = 多头爆仓
+                usdt_val  = avg_price * qty
+                if avg_price <= 0:
+                    continue
+                # 0.5% 价格区间分桶
+                bucket = round(avg_price / (avg_price * 0.005)) * (avg_price * 0.005)
+                if bucket not in liq_zones:
+                    liq_zones[bucket] = {"usdt": 0.0, "long_liq": 0.0, "short_liq": 0.0}
+                liq_zones[bucket]["usdt"] += usdt_val
+                if side == "SELL":
+                    liq_zones[bucket]["long_liq"] += usdt_val   # 多头爆仓
+                else:
+                    liq_zones[bucket]["short_liq"] += usdt_val  # 空头爆仓
+
+            if not liq_zones:
+                continue
+
+            current_price = price_dict.get(sym, 0)
+            if current_price <= 0:
+                continue
+
+            # 找距当前价格 5% 以内的密集爆仓区
+            nearby = {
+                p: v for p, v in liq_zones.items()
+                if abs(p - current_price) / current_price <= 0.05
+            }
+            if not nearby:
+                continue
+
+            top_zone  = max(nearby, key=lambda p: nearby[p]["usdt"])
+            zone_data = nearby[top_zone]
+            liq_usdt  = zone_data["usdt"]
+            is_danger = liq_usdt >= LIQ_DANGER_USDT
+
+            # 反向狩猎信号：价格进入密集多头爆仓区 + 密集度高 → 可能诱多陷阱
+            # 或进入密集空头爆仓区 → 可能诱空陷阱
+            long_dominant  = zone_data["long_liq"] > zone_data["short_liq"]
+            hunt_signal    = "反向做空(诱多陷阱)" if (is_danger and long_dominant) else (
+                             "反向做多(诱空陷阱)" if (is_danger and not long_dominant) else "")
+
+            results.append({
+                "symbol"           : sym,
+                "raw"              : raw,
+                "nearest_liq_zone" : round(top_zone, 4),
+                "liq_density_usdt" : round(liq_usdt),
+                "is_danger_zone"   : is_danger,
+                "long_liq_usdt"    : round(zone_data["long_liq"]),
+                "short_liq_usdt"   : round(zone_data["short_liq"]),
+                "hunt_signal"      : hunt_signal,
+                "current_price"    : current_price,
+            })
+
+        except Exception as e:
+            print(f"  [WARN] 清算热力图 {sym}: {e}")
+            continue
+
+    return results
 
 
 # ══════════════════════════════════════════════════════════════
@@ -2761,6 +3138,8 @@ def build_patrol_report(
     a_grade_block     : str               = "",   # V6.0 A 级信号板块
     confluence_block  : str               = "",   # V6.0 五轨仪表盘
     evo_block         : str               = "",   # V7.0 系统自进化板块
+    regime_block      : str               = "",   # V10.0 市场机制板块
+    liq_block         : str               = "",   # V10.0 清算热力图板块
 ) -> str:
     now_utc = datetime.now(timezone.utc)
     now_bj  = now_utc + WITA
@@ -2995,9 +3374,11 @@ def build_patrol_report(
             )
 
     return (
-        "📊 <b>Sovereign Hunter V6.0 · 全资产阿尔法 · 实战简报</b>\n"
+        "📊 <b>Sovereign Hunter V10.0 · 集成主权版 · 实战简报</b>\n"
         f"{ts}\n"
+        f"{regime_block}"
         f"{a_grade_block}"
+        f"{liq_block}"
         f"{confluence_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "🌡️ <b>【大盘体感】BTC / ETH / SOL</b>\n"
@@ -3019,7 +3400,7 @@ def build_patrol_report(
         f"{status_block}"
         f"{evo_block}"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "🔗 <i>V7.0 主权AI对冲 · 科学冷酷 · 收割市场非理性</i>"
+        "🔗 <i>V10.0 集成主权版 · 精密分赛道 + 掠食者博弈 · 收割市场非理性</i>"
     )
 
 
@@ -3101,31 +3482,77 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     if alt_mtf:
         print(f"    ALT MTF ({best_alt_sym}): 对齐={alt_mtf['aligned']}/3")
 
-    # ── V7.0 巨鲸扫描 Whale Pulse ──────────────────────────
-    print("\n  [V7] 巨鲸扫描中（AggTrade $50k+ 过滤）...")
+    # ── V10.0 市场机制切换 ─────────────────────────────────────
+    print("\n  [V10] 市场机制检测（战争/妖币猎杀/正常）...")
+    regime = market_regime_switch(macro_mkt, class1, gainers)
+    print(f"    当前机制: {regime['description']}")
+
+    # ── V10.0 BTC 合约 OI + 资金费率 ───────────────────────────
+    print("\n  [V10] BTC OI + 资金费率...")
+    btc_oi   = get_open_interest("BTC/USDT:USDT")
+    btc_fund = get_funding_rate("BTC/USDT:USDT")
+    if btc_oi.get("available"):
+        print(f"    BTC OI变化={btc_oi['oi_change_pct']:+.2f}%  "
+              f"资金费率={btc_fund.get('rate',0):+.4f}%")
+
+    # ── V10.0 山寨 RVOL 相对成交量 ─────────────────────────────
+    print("\n  [V10] 山寨 RVOL 相对成交量...")
+    alt_rvol: dict = {"available": False}
+    if best_alt_sym:
+        alt_rvol = get_rvol(exchange, best_alt_sym)
+        if alt_rvol.get("available"):
+            print(f"    {best_alt_sym} RVOL={alt_rvol['rvol']:.2f}x")
+
+    # ── V10.0 避险情绪系数 ─────────────────────────────────────
+    risk_coef = get_risk_aversion_coef(macro_mkt, news_items)
+    print(f"\n  [V10] 避险情绪系数: {risk_coef:.2f}")
+
+    # ── V10.0 清算热力图扫描 ───────────────────────────────────
+    print("\n  [V10] 清算热力图扫描（爆仓密集区）...")
+    liq_syms = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+    if best_alt_sym and best_alt_sym not in liq_syms:
+        liq_syms.append(best_alt_sym)
+    # 构建当前价格字典
+    price_snap = {x.get("ccxt_symbol", ""): x.get("price", 0)
+                  for x in class1 if x.get("ccxt_symbol")}
+    liq_results = liquidation_map_scan(liq_syms, price_snap)
+    for lr in liq_results:
+        danger_tag = "🔴 危险区" if lr["is_danger_zone"] else "🟡 低密度"
+        hunt_tag   = f" → {lr['hunt_signal']}" if lr["hunt_signal"] else ""
+        print(f"    {lr['raw']:12s} {danger_tag} 爆仓密度={lr['liq_density_usdt']:,.0f}USDT{hunt_tag}")
+
+    # ── V10.0 巨鲸扫描 Whale Pulse（升级至 $100k）──────────────
+    print("\n  [V10] 巨鲸扫描中（AggTrade $100k+ 过滤）...")
     whale_syms = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
     if best_alt_sym and best_alt_sym not in whale_syms:
         whale_syms.append(best_alt_sym)
     whale_hits = scan_whale_pulse(whale_syms)
     print(f"    巨鲸信号命中: {len(whale_hits)} 个")
 
-    # ── V6.0 五轨独立评分 ─────────────────────────────────────
-    print("\n  [V6] 五轨研究路径评分...")
-    t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights, mtf_data=btc_mtf)
-    t_alts   = study_alts(patrol_social, news_items, gainers, weights, mtf_data=alt_mtf)
-    t_oil    = study_oil(macro_mkt, news_items, weights)
+    # ── V10.0 五轨独立评分（传入新参数）─────────────────────────
+    print("\n  [V10] 五轨研究路径评分（集成主权版）...")
+    t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights,
+                                mtf_data=btc_mtf, oi_data=btc_oi,
+                                fund_data=btc_fund, regime=regime)
+    t_alts   = study_alts(patrol_social, news_items, gainers, weights,
+                           mtf_data=alt_mtf, rvol_data=alt_rvol,
+                           whale_hits=whale_hits, regime=regime)
+    t_oil    = study_oil(macro_mkt, news_items, weights,
+                         risk_coef=risk_coef, regime=regime)
     t_stocks = study_stocks(class2, macro_state, weights)
-    t_gold   = study_gold(class3, macro_state, macro_mkt, weights)
+    t_gold   = study_gold(class3, macro_state, macro_mkt, weights,
+                          news_items=news_items, risk_coef=risk_coef, regime=regime)
     all_tracks = [t_main, t_alts, t_oil, t_stocks, t_gold]
 
-    # 巨鲸命中：提升对应赛道优先级分数（+5分，不超过100）
+    # 巨鲸命中：提升对应赛道优先级分数（V10: $100k → +8分；$50k → +5分）
     for wh in whale_hits:
+        whale_bonus = 8 if wh.get("usdt", 0) >= WHALE_SCORE_THRESHOLD else 5
         for t in all_tracks:
             if t.get("signal") == wh["symbol"] or (
                t["track"] == "mainstream" and wh["raw_sym"].startswith("BTC")):
                 if wh["side"] == "BUY":
-                    t["score"] = min(100, t["score"] + 5)
-                    t["summary"] += f" 🐳[鲸买+5分]"
+                    t["score"] = min(100, t["score"] + whale_bonus)
+                    t["summary"] += f" 🐳[鲸买+{whale_bonus}]"
 
     for t in all_tracks:
         grade_badge = "🔴 A级" if t["grade"]=="A" else ("🟡 B级" if t["grade"]=="B" else "⚫ C级")
@@ -3134,7 +3561,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
 
     # ── V6.0 高共振过滤器（90% 硬关卡）──────────────────────
     a_grade_tracks = high_confluence_filter(all_tracks)
-    print(f"\n  [V6] 高共振过滤结果：{len(a_grade_tracks)} 条 A 级信号 "
+    print(f"\n  [V10] 高共振过滤结果：{len(a_grade_tracks)} 条 A 级信号 "
           f"（门槛：因子≥{CONFLUENCE_GATE} + 加权分≥{V6_WIN_RATE_GATE}）")
 
     # ── 地缘政治预警（WTI 暴涨 → 独立推送）──────────────────
@@ -3209,9 +3636,12 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
                 f"({', '.join(w['raw_sym'][:6] for w in whale_hits[:3])})\n"
             )
 
+        quiet_regime_line = regime['description'] if regime else "正常模式"
         quiet_report = (
-            f"📊 <b>Sovereign Hunter V7.0 · 主权AI对冲 · 实战简报</b>\n"
+            f"📊 <b>Sovereign Hunter V10.0 · 集成主权版 · 实战简报</b>\n"
             f"🕐 {now_bj_ts} 北京时间\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"🧠 <b>市场机制：</b>{quiet_regime_line}\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"😶 <b>当前全市场处于低胜率噪音区，系统保持空仓潜伏。</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -3230,7 +3660,7 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         quiet_report += (
             f"{quiet_evo}"
             f"⏰ 下次巡检：<b>{next_bj_str}</b> 北京时间\n"
-            f"🔗 <i>V7.0 · 冷酷等待，等猎物自投罗网</i>"
+            f"🔗 <i>V10.0 集成主权版 · 冷酷等待，等猎物自投罗网</i>"
         )
         send_telegram(quiet_report)
         print("  ✅ 巡检完成（静默模式）")
@@ -3304,6 +3734,39 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         print("  [V7] 注入系统自进化报告板块...")
         evo_block = build_self_evolution_report()
 
+    # ── V10.0 机制状态板块 ──────────────────────────────────
+    regime_block = (
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"🧠 <b>【V10.0 市场机制】</b>  {regime['description']}\n"
+    )
+    if btc_oi.get("available"):
+        regime_block += (
+            f"  📊 BTC OI变化：<code>{btc_oi['oi_change_pct']:+.2f}%</code>  "
+            f"资金费率：<code>{btc_fund.get('rate',0):+.4f}%</code>  "
+            f"避险系数：<code>{risk_coef:.2f}</code>\n"
+        )
+
+    # ── V10.0 清算热力图板块 ──────────────────────────────────
+    liq_block = ""
+    danger_zones = [lr for lr in liq_results if lr["is_danger_zone"]]
+    hunt_signals  = [lr for lr in liq_results if lr.get("hunt_signal")]
+    if hunt_signals:
+        liq_lines = ["━━━━━━━━━━━━━━━━━━━━━━━━━━\n",
+                     f"💥 <b>【V10.0 清算热力图 — 反向狩猎信号】</b>\n"]
+        for lr in hunt_signals:
+            liq_lines.append(
+                f"  🎯 <code>{lr['raw']}</code>  "
+                f"爆仓区: <code>${lr['nearest_liq_zone']:,.2f}</code>  "
+                f"密度: <code>{lr['liq_density_usdt']/1e3:.0f}k</code>USDT\n"
+                f"    ⚡ <b>{lr['hunt_signal']}</b>\n"
+            )
+        liq_block = "".join(liq_lines)
+    elif danger_zones:
+        liq_block = (
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"⚠️ <b>【清算热力图】</b>  发现 {len(danger_zones)} 个密集爆仓区，保持观察\n"
+        )
+
     report = build_patrol_report(
         proxy_ip, class1, class2, class3, gainers,
         macro_state, trends_6h, patrol_social,
@@ -3319,6 +3782,8 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         a_grade_block=a_grade_block,
         confluence_block=confluence_block,
         evo_block=evo_block,
+        regime_block=regime_block,
+        liq_block=liq_block,
     )
     send_telegram(report)
     print("  ✅ 巡检完成（A 级信号模式）")
