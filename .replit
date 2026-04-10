@@ -32,6 +32,10 @@ args = "Intelligence Hunter V3.1"
 task = "workflow.run"
 args = "Sovereign Hunter V4.1"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "RAVE Apex Hunt"
+
 [[workflows.workflow]]
 name = "Intelligence Hunter V2"
 author = "agent"
@@ -73,6 +77,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "python3.11 radar_probe.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "RAVE Apex Hunt"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python3.11 rave_apex_hunt.py"
 
 [workflows.workflow.metadata]
 outputType = "console"

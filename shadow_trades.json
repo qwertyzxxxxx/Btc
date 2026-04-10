@@ -9,9 +9,9 @@
     "score": 75,
     "reason": "XRP突破三角形，机构需求受ETF影响仍有支撑",
     "opened_at": "2026-04-10T00:53:38.781759+00:00",
-    "status": "open",
-    "pnl_pct": null,
-    "closed_at": null,
+    "status": "timeout",
+    "pnl_pct": 0.0,
+    "closed_at": "2026-04-10T13:24:47.964148+00:00",
     "factors": [],
     "track": ""
   },
@@ -25,9 +25,9 @@
     "score": 85,
     "reason": "XRP利空不跌反涨，XRP分析师看涨，买盘强劲。",
     "opened_at": "2026-04-10T00:53:41.911969+00:00",
-    "status": "open",
-    "pnl_pct": null,
-    "closed_at": null,
+    "status": "timeout",
+    "pnl_pct": 0.0,
+    "closed_at": "2026-04-10T13:24:47.964148+00:00",
     "factors": [],
     "track": ""
   }

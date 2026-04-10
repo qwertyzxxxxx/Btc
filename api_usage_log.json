@@ -1,0 +1,13 @@
+{
+  "2026-04-10": {
+    "gemini_input_tokens": 645,
+    "gemini_output_tokens": 289,
+    "gemini_calls": 1,
+    "gemini_cost_usd": 0.00018,
+    "binance_market_calls": 0,
+    "binance_trade_calls": 0,
+    "proxy_kb": 5.0,
+    "circuit_tripped": false,
+    "circuit_tripped_at": ""
+  }
+}
