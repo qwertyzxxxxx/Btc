@@ -119,12 +119,13 @@ CONFLUENCE_GATE     = 3      # 至少 N 个因子共振才允许 A 级猎杀指�
 V6_WIN_RATE_GATE    = 90     # 综合胜率因子 ≥ 90 才视为 A 级
 FACTOR_WEIGHTS_FILE = "factor_weights.json"   # 动态学习权重持久化文件
 
-# V7.0 主权 AI 对冲
+# V10.2 硬核消音 清道夫协议
 JANITOR_INTERVAL_MIN  = 30     # 清道夫协议每 30 分钟重测持仓
-JANITOR_SCORE_ALERT   = 75     # V10.1 提高到 75：追求 90% 胜率，75 以下不该存活
-JANITOR_COOLDOWN_MIN  = 15     # 同一标的警报冷却：15 分钟内只弹一次
-JANITOR_CLIFF_DROP    = 10     # 断崖触发：评分下跌 ≥10 分时无视冷却强制弹窗
-JANITOR_SILENT_AFTER  = 3      # 静默处理：第一次弹窗后连续 3 次巡检只记录日志
+JANITOR_SCORE_ALERT   = 75     # 阈值 75 分：低于此分且浮亏 → 触发评估
+JANITOR_COOLDOWN_MIN  = 30     # 硬核冷却：同一标的 30 分钟内严禁重复弹窗
+JANITOR_CLIFF_DROP    = 10     # 旁路条件 A：评分断崖下跌 ≥10 分 → 无视冷却立即弹
+JANITOR_PNL_SPIKE     = 2.0    # 旁路条件 B：浮亏突然扩大 ≥2% → 无视冷却立即弹
+JANITOR_NOISE_FILTER  = 2      # 噪声过滤：分值变化 ≤2 分视为噪声，严禁推送
 WHALE_THRESHOLD_USDT  = 50_000 # 巨鲸扫描：单笔成交额 > $50k USDT
 KELLY_WIN_FLOOR       = 0.40   # 凯利公式最低胜率假设（保守底线）
 VAS_MIN_PCT           = 0.05   # 动态仓位：最低 5% 本金
@@ -2317,23 +2318,32 @@ def _save_janitor_state(state: dict) -> None:
 
 def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
     """
-    V10.1 清道夫协议：每 30 分钟对虚拟持仓执行胜率重测。
-    三重保护：
-    ① 阈值 75 分（V10.1 升级，不允许低质量仓位存活）
-    ② 警报冷却 15 分钟（同一标的 15min 内只弹一次）
-       例外：评分断崖下跌 ≥10 分时无视冷却强制弹窗
-    ③ 静默处理：第一次弹窗后，若老板未操作，后续 3 次巡检只记录日志
+    V10.2 清道夫协议 — 硬核消音版：每 30 分钟对虚拟持仓执行胜率重测。
+
+    ══ 强制静默判定 (Strict Cooldown) ══
+    同一标的 30 分钟内严禁重复推送，除非满足以下【任一】旁路条件：
+      A. 评分断崖下跌 ≥10 分（Delta Score ≥ JANITOR_CLIFF_DROP）
+      B. 浮亏突然扩大 ≥2%（Delta PnL ≤ -JANITOR_PNL_SPIKE）
+      C. 距离上次警报已超过 30 分钟（且分值变化 > JANITOR_NOISE_FILTER）
+
+    ══ 噪声过滤 ══
+    分值波动 ≤2 分（如 75→74）视为噪声，严禁触发推送。
+
+    ══ 状态字段 ══
+    janitor_state.json → { "SYM": { "last_alert_ts", "last_score", "last_pnl_pct" } }
+    last_score / last_pnl_pct 每次巡检均更新（用于精确计算变化量）。
+    last_alert_ts 仅在实际推送时更新。
     """
     trades = _load_shadow_trades()
     open_trades = [t for t in trades if t["status"] == "open"]
     if not open_trades:
         return
 
-    print(f"\n  [🧹 清道夫 V10.1] 检查 {len(open_trades)} 条虚拟持仓 "
-          f"（阈值{JANITOR_SCORE_ALERT}分 · 冷却{JANITOR_COOLDOWN_MIN}min）...")
+    print(f"\n  [🧹 清道夫 V10.2] 检查 {len(open_trades)} 条虚拟持仓 "
+          f"（阈值{JANITOR_SCORE_ALERT}分 · 硬核冷却{JANITOR_COOLDOWN_MIN}min）...")
 
-    now_utc    = datetime.now(timezone.utc)
-    jstate     = _load_janitor_state()   # {sym: {last_alert_ts, silent_count, last_score}}
+    now_utc = datetime.now(timezone.utc)
+    jstate  = _load_janitor_state()
     state_dirty = False
 
     for t in open_trades:
@@ -2343,7 +2353,6 @@ def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
             price = tk.get("last") or 0.0
         except Exception:
             continue
-
         if price <= 0:
             continue
 
@@ -2356,64 +2365,90 @@ def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
         pnl_adj    = max(-15, min(10, pnl_pct * 2))
         new_score  = max(0, min(100, base_score - time_decay + pnl_adj))
 
-        print(f"    {sym[:14]}  入场={entry:.4f}  现价={price:.4f}  "
+        print(f"    {sym[:16]}  入场={entry:.4f}  现价={price:.4f}  "
               f"浮动={pnl_pct:+.2f}%  重测分={new_score:.0f}")
 
-        # ── 不触发条件：评分达标 或 盈利中 ──────────────────────
+        # ── ① 健康：评分达标 或 盈利中 → 清除状态，跳过 ──────
         if new_score >= JANITOR_SCORE_ALERT or pnl_pct >= 0:
-            # 持仓健康 → 清除该标的静默状态（重置计数）
             if sym in jstate:
                 del jstate[sym]
                 state_dirty = True
             continue
 
-        # ── 触发条件：评分 < 75 且浮亏 ──────────────────────────
-        sdata        = jstate.get(sym, {})
-        last_ts_str  = sdata.get("last_alert_ts")
-        silent_count = sdata.get("silent_count", 0)
-        last_score   = sdata.get("last_score", new_score)
+        # ── ② 读取历史状态 ────────────────────────────────────
+        sdata         = jstate.get(sym, {})
+        last_alert_ts = sdata.get("last_alert_ts")          # None = 从未发送过
+        last_score    = sdata.get("last_score",   new_score) # 上次巡检的分值
+        last_pnl_pct  = sdata.get("last_pnl_pct", pnl_pct)  # 上次巡检的浮亏
 
-        # 断崖下跌检测（无视冷却）
-        cliff_drop = (last_score - new_score) >= JANITOR_CLIFF_DROP
+        # ── ③ 变化量计算 ──────────────────────────────────────
+        delta_score = last_score - new_score     # 正值 = 评分在恶化
+        delta_pnl   = pnl_pct  - last_pnl_pct   # 负值 = 浮亏在扩大
 
-        # 冷却检测
-        in_cooldown = False
-        if last_ts_str:
-            last_ts = datetime.fromisoformat(last_ts_str)
-            elapsed_min = (now_utc - last_ts).total_seconds() / 60
-            in_cooldown = elapsed_min < JANITOR_COOLDOWN_MIN
+        # ── ④ 旁路条件 A / B ──────────────────────────────────
+        cliff_drop = delta_score >= JANITOR_CLIFF_DROP   # A：断崖下跌
+        pnl_spike  = delta_pnl  <= -JANITOR_PNL_SPIKE    # B：浮亏激增
 
-        # 静默模式：首次弹窗后，已经弹了，且老板无操作，后续 3 次只记日志
-        in_silent = (silent_count > 0 and silent_count <= JANITOR_SILENT_AFTER
-                     and not cliff_drop)
+        # ── ⑤ 冷却判定 ───────────────────────────────────────
+        elapsed_min = float("inf")
+        if last_alert_ts:
+            elapsed_min = (
+                now_utc - datetime.fromisoformat(last_alert_ts)
+            ).total_seconds() / 60
+        in_cooldown = elapsed_min < JANITOR_COOLDOWN_MIN
 
-        # 决策逻辑
-        should_send_telegram = (not in_cooldown and not in_silent) or cliff_drop
+        # ── ⑥ 核心决策 ───────────────────────────────────────
+        if last_alert_ts is None:
+            # 首次预警：仅当评分跌破阈值超过噪声过滤线时才发
+            score_deficit = JANITOR_SCORE_ALERT - new_score
+            should_send = score_deficit > JANITOR_NOISE_FILTER
+            bypass_reason = "首次预警"
 
-        # 构建原因列表
-        reasons = []
-        if age_h > SHADOW_TIMEOUT_H * 0.6:
-            reasons.append(f"持仓时间 {age_h:.1f}h 接近超时上限")
-        if pnl_pct < -1.0:
-            reasons.append(f"浮亏 {pnl_pct:.2f}%，入场逻辑受损")
-        if base_score - new_score > 8:
-            reasons.append(f"评分从 {base_score} 衰减至 {new_score:.0f}")
-        if cliff_drop:
-            reasons.append(f"⚡ 评分断崖下跌 {last_score - new_score:.0f} 分！无视冷却强制提醒")
-        original_factors = t.get("factors", [])
-        if original_factors:
-            reasons.append(f"原入场因子: {', '.join(original_factors[:3])}")
+        elif cliff_drop or pnl_spike:
+            # 旁路条件 A / B：强制发送，忽略冷却
+            should_send = True
+            bypass_reason = (
+                f"断崖 -{ delta_score:.0f}分" if cliff_drop
+                else f"浮亏激增 {delta_pnl:+.2f}%"
+            )
 
-        now_bj_str = (now_utc + WITA).strftime("%Y-%m-%d %H:%M")
+        elif not in_cooldown:
+            # 条件 C：30 分钟已过，但需通过噪声过滤
+            meaningful = (
+                abs(delta_score) > JANITOR_NOISE_FILTER
+                or delta_pnl <= -1.0
+            )
+            should_send = meaningful
+            bypass_reason = f"冷却到期 {elapsed_min:.0f}min" if meaningful else ""
 
-        if should_send_telegram:
-            # ── 发送 Telegram 警报 ──────────────────────────
-            cliff_badge = "🆘 断崖预警" if cliff_drop else "⚠️"
-            silence_hint = (f"\n  ℹ️ <i>本次为第 {silent_count + 1} 次提醒，"
-                            f"再沉默 {JANITOR_SILENT_AFTER - silent_count} 次后自动静默</i>"
-                            if silent_count > 0 else "")
+        else:
+            # 硬核冷却期内 → 严禁发送
+            should_send = False
+            bypass_reason = ""
+
+        # ── ⑦ 推送 / 静默 ────────────────────────────────────
+        if should_send:
+            reasons = []
+            if age_h > SHADOW_TIMEOUT_H * 0.6:
+                reasons.append(f"持仓时间 {age_h:.1f}h 接近超时上限")
+            if pnl_pct < -1.0:
+                reasons.append(f"浮亏 {pnl_pct:.2f}%，入场逻辑受损")
+            if delta_score > JANITOR_NOISE_FILTER:
+                reasons.append(f"评分从 {last_score:.0f} 衰减至 {new_score:.0f}")
+            if cliff_drop:
+                reasons.append(f"⚡ 断崖下跌 {delta_score:.0f} 分，旁路条件 A 触发")
+            if pnl_spike:
+                reasons.append(f"⚡ 浮亏急扩 {delta_pnl:+.2f}%，旁路条件 B 触发")
+            original_factors = t.get("factors", [])
+            if original_factors:
+                reasons.append(f"原入场因子: {', '.join(original_factors[:3])}")
+            if not reasons:
+                reasons.append(f"评分持续低于阈值 {JANITOR_SCORE_ALERT}")
+
+            badge  = "🆘 断崖/浮亏旁路" if (cliff_drop or pnl_spike) else "⚠️"
+            now_bj = (now_utc + WITA).strftime("%Y-%m-%d %H:%M")
             msg = (
-                f"{cliff_badge} <b>【强制平仓建议】清道夫协议 V10.1</b>\n"
+                f"{badge} <b>【强制平仓建议】清道夫协议 V10.2</b>\n"
                 f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🎯 持仓：<code>{sym}</code>\n"
                 f"📉 浮亏：<code>{pnl_pct:+.2f}%</code>  "
@@ -2429,42 +2464,39 @@ def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
                 f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
                 f"🚪 <b>建议操作</b>：立即市价平仓"
                 f"（止损参考 <code>{t.get('sl', 0):.4f}</code>）\n"
-                f"{silence_hint}\n"
-                f"⏰ {now_bj_str} 北京时间\n"
-                f"🔗 <i>V10.1 清道夫协议 · 保护本金优先</i>"
+                f"🔕 <i>下次提醒最早：{JANITOR_COOLDOWN_MIN}min 后（三旁路条件除外）</i>\n"
+                f"⏰ {now_bj} 北京时间\n"
+                f"🔗 <i>V10.2 清道夫协议 · 硬核消音 · 保护本金优先</i>"
             )
             send_telegram(msg)
-            print(f"  [🧹 清道夫] ✉️ 已推送平仓建议 → {sym}  "
-                  f"{'[断崖]' if cliff_drop else ''}")
+            print(f"  [🧹 清道夫] ✉️ 推送 → {sym}  [{bypass_reason}]")
 
-            # 更新状态：重置冷却时间，累加静默计数
             jstate[sym] = {
                 "last_alert_ts": now_utc.isoformat(),
-                "silent_count" : min(silent_count + 1, JANITOR_SILENT_AFTER + 1),
                 "last_score"   : round(new_score, 1),
+                "last_pnl_pct" : round(pnl_pct, 2),
             }
             state_dirty = True
 
         else:
-            # ── 静默处理：只记日志，不推 Telegram ─────────────
-            reason_str = "冷却中" if in_cooldown else f"静默第{silent_count}次"
-            print(f"  [🧹 清道夫] 🔇 {sym[:14]} 已触发警报条件 "
-                  f"（{reason_str}，仅记录日志，不推送）"
-                  f"  分={new_score:.0f}  浮亏={pnl_pct:+.2f}%")
-            # 静默期间只更新 last_score，不重置 silent_count
+            # 严格静默：仅记日志，更新追踪字段（不更新 last_alert_ts）
+            remaining = max(0, JANITOR_COOLDOWN_MIN - elapsed_min)
+            print(f"  [🧹 清道夫] 🔇 {sym[:16]} 硬核静默"
+                  f"（冷却剩余 {remaining:.0f}min）"
+                  f"  分={new_score:.0f}  Δ={delta_score:+.1f}  浮亏={pnl_pct:+.2f}%")
             jstate[sym] = {
-                "last_alert_ts": sdata.get("last_alert_ts", now_utc.isoformat()),
-                "silent_count" : silent_count,   # 保持不变，等老板平仓才重置
+                "last_alert_ts": last_alert_ts,     # 保持不变
                 "last_score"   : round(new_score, 1),
+                "last_pnl_pct" : round(pnl_pct, 2),
             }
             state_dirty = True
 
     if state_dirty:
         _save_janitor_state(jstate)
 
-    # 清理已关闭持仓的状态
+    # 清理已关闭持仓的陈旧状态
     open_syms = {t["symbol"] for t in open_trades}
-    stale = [s for s in list(jstate.keys()) if s not in open_syms]
+    stale     = [s for s in list(jstate.keys()) if s not in open_syms]
     if stale:
         for s in stale:
             del jstate[s]

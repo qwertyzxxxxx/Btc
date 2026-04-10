@@ -1,7 +1,12 @@
 {
   "XRP/USDT:USDT": {
-    "last_alert_ts": "2026-04-10T04:18:38.695578+00:00",
-    "silent_count": 1,
-    "last_score": 69.1
+    "last_alert_ts": "2026-04-10T07:55:01.658073+00:00",
+    "last_score": 63.1,
+    "last_pnl_pct": -0.67
+  },
+  "A/USDT:USDT": {
+    "last_alert_ts": null,
+    "last_score": 73.9,
+    "last_pnl_pct": -0.27
   }
 }
