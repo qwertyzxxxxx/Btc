@@ -120,7 +120,10 @@ FACTOR_WEIGHTS_FILE = "factor_weights.json"   # 动态学习权重持久化文�
 
 # V7.0 主权 AI 对冲
 JANITOR_INTERVAL_MIN  = 30     # 清道夫协议每 30 分钟重测持仓
-JANITOR_SCORE_ALERT   = 70     # 持仓评分跌破此值 + 浮亏 → 强制平仓建议
+JANITOR_SCORE_ALERT   = 75     # V10.1 提高到 75：追求 90% 胜率，75 以下不该存活
+JANITOR_COOLDOWN_MIN  = 15     # 同一标的警报冷却：15 分钟内只弹一次
+JANITOR_CLIFF_DROP    = 10     # 断崖触发：评分下跌 ≥10 分时无视冷却强制弹窗
+JANITOR_SILENT_AFTER  = 3      # 静默处理：第一次弹窗后连续 3 次巡检只记录日志
 WHALE_THRESHOLD_USDT  = 50_000 # 巨鲸扫描：单笔成交额 > $50k USDT
 KELLY_WIN_FLOOR       = 0.40   # 凯利公式最低胜率假设（保守底线）
 VAS_MIN_PCT           = 0.05   # 动态仓位：最低 5% 本金
@@ -2264,27 +2267,53 @@ def scan_whale_pulse(symbols: list[str]) -> list[dict]:
 
 
 # ══════════════════════════════════════════════════════════════
-# V7.0 ④ 清道夫协议 Janitor Protocol（持仓胜率重测）
+# V10.1 ④ 清道夫协议 Janitor Protocol（持仓胜率重测 + 冷却静默）
 # ══════════════════════════════════════════════════════════════
+_JANITOR_STATE_FILE = "janitor_state.json"
+
+
+def _load_janitor_state() -> dict:
+    """加载清道夫警报状态（冷却时间 + 静默计数）。"""
+    try:
+        with open(_JANITOR_STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_janitor_state(state: dict) -> None:
+    """持久化清道夫警报状态。"""
+    try:
+        with open(_JANITOR_STATE_FILE, "w") as f:
+            json.dump(state, f, indent=2)
+    except Exception as e:
+        print(f"  [WARN] 清道夫状态保存失败: {e}")
+
+
 def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
     """
-    每 30 分钟对现有虚拟持仓执行胜率因子重测。
-    若评分 < JANITOR_SCORE_ALERT(70) 且处于浮亏 → 推送强制平仓建议。
+    V10.1 清道夫协议：每 30 分钟对虚拟持仓执行胜率重测。
+    三重保护：
+    ① 阈值 75 分（V10.1 升级，不允许低质量仓位存活）
+    ② 警报冷却 15 分钟（同一标的 15min 内只弹一次）
+       例外：评分断崖下跌 ≥10 分时无视冷却强制弹窗
+    ③ 静默处理：第一次弹窗后，若老板未操作，后续 3 次巡检只记录日志
     """
     trades = _load_shadow_trades()
     open_trades = [t for t in trades if t["status"] == "open"]
     if not open_trades:
         return
 
-    print(f"\n  [🧹 清道夫] 检查 {len(open_trades)} 条虚拟持仓...")
+    print(f"\n  [🧹 清道夫 V10.1] 检查 {len(open_trades)} 条虚拟持仓 "
+          f"（阈值{JANITOR_SCORE_ALERT}分 · 冷却{JANITOR_COOLDOWN_MIN}min）...")
 
-    now_utc  = datetime.now(timezone.utc)
-    alerts   = []
+    now_utc    = datetime.now(timezone.utc)
+    jstate     = _load_janitor_state()   # {sym: {last_alert_ts, silent_count, last_score}}
+    state_dirty = False
 
     for t in open_trades:
-        sym = t["symbol"]  # ccxt 格式
+        sym = t["symbol"]
         try:
-            # 获取当前价格
             tk    = exchange.fetch_ticker(sym)
             price = tk.get("last") or 0.0
         except Exception:
@@ -2293,69 +2322,128 @@ def run_janitor(exchange: ccxt.binance, proxy_ip: str) -> None:
         if price <= 0:
             continue
 
-        entry    = t["entry_price"]
-        pnl_pct  = (price - entry) / entry * 100
-        age_h    = (now_utc - datetime.fromisoformat(t["opened_at"])).total_seconds() / 3600
+        entry   = t["entry_price"]
+        pnl_pct = (price - entry) / entry * 100
+        age_h   = (now_utc - datetime.fromisoformat(t["opened_at"])).total_seconds() / 3600
 
-        # 简化评分：基于时间衰减 + PnL 趋势（快速重测，无需全量 Gemini）
-        base_score = t.get("score", 75)
-        time_decay = min(15, age_h * 1.5)      # 每小时衰减1.5分，最多扣15
-        pnl_adj    = max(-15, min(10, pnl_pct * 2))  # 盈亏情绪调整
+        base_score = t.get("score", 80)
+        time_decay = min(15, age_h * 1.5)
+        pnl_adj    = max(-15, min(10, pnl_pct * 2))
         new_score  = max(0, min(100, base_score - time_decay + pnl_adj))
 
-        print(f"    {sym[:12]}  入场={entry:.4f}  现价={price:.4f}  "
-              f"浮动={pnl_pct:+.2f}%  重测评分={new_score:.0f}")
+        print(f"    {sym[:14]}  入场={entry:.4f}  现价={price:.4f}  "
+              f"浮动={pnl_pct:+.2f}%  重测分={new_score:.0f}")
 
-        if new_score < JANITOR_SCORE_ALERT and pnl_pct < 0:
-            # 分析逻辑失效原因
-            reasons = []
-            if age_h > SHADOW_TIMEOUT_H * 0.6:
-                reasons.append(f"持仓时间 {age_h:.1f}h 接近超时上限")
-            if pnl_pct < -1.0:
-                reasons.append(f"浮亏 {pnl_pct:.2f}%，入场逻辑受损")
-            if base_score - new_score > 10:
-                reasons.append(f"综合评分从 {base_score} 衰减至 {new_score:.0f}")
-            original_factors = t.get("factors", [])
-            if original_factors:
-                reasons.append(f"原入场因子: {', '.join(original_factors[:3])}")
+        # ── 不触发条件：评分达标 或 盈利中 ──────────────────────
+        if new_score >= JANITOR_SCORE_ALERT or pnl_pct >= 0:
+            # 持仓健康 → 清除该标的静默状态（重置计数）
+            if sym in jstate:
+                del jstate[sym]
+                state_dirty = True
+            continue
 
-            alerts.append({
-                "symbol"   : sym,
-                "pnl_pct"  : pnl_pct,
-                "new_score": new_score,
-                "age_h"    : age_h,
-                "reasons"  : reasons,
-                "sl"       : t.get("sl", 0),
-                "price"    : price,
-            })
+        # ── 触发条件：评分 < 75 且浮亏 ──────────────────────────
+        sdata        = jstate.get(sym, {})
+        last_ts_str  = sdata.get("last_alert_ts")
+        silent_count = sdata.get("silent_count", 0)
+        last_score   = sdata.get("last_score", new_score)
 
-    if not alerts:
-        print(f"  [🧹 清道夫] 全部持仓健康，无需干预")
-        return
+        # 断崖下跌检测（无视冷却）
+        cliff_drop = (last_score - new_score) >= JANITOR_CLIFF_DROP
 
-    # 推送强制平仓建议
-    now_bj_str = (now_utc + WITA).strftime("%Y-%m-%d %H:%M")
-    for a in alerts:
-        msg = (
-            f"⚠️ <b>【强制平仓建议】清道夫协议</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🎯 持仓：<code>{a['symbol']}</code>\n"
-            f"📉 浮亏：<code>{a['pnl_pct']:+.2f}%</code>  "
-            f"评分：<code>{a['new_score']:.0f}/100</code>（跌破{JANITOR_SCORE_ALERT}分）\n"
-            f"⏳ 持仓时长：<code>{a['age_h']:.1f}h</code>\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🔍 <b>逻辑失效原因</b>\n"
-        )
-        for i, r in enumerate(a["reasons"], 1):
-            msg += f"  {i}. {r}\n"
-        msg += (
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"🚪 <b>建议操作</b>：立即市价平仓，止损设在 <code>{a['sl']:.4f}</code>\n"
-            f"⏰ {now_bj_str} 北京时间\n"
-            f"🔗 <i>V7.0 清道夫协议 · 保护本金优先于等待反弹</i>"
-        )
-        send_telegram(msg)
-        print(f"  [🧹 清道夫] 已推送平仓建议 → {a['symbol']}")
+        # 冷却检测
+        in_cooldown = False
+        if last_ts_str:
+            last_ts = datetime.fromisoformat(last_ts_str)
+            elapsed_min = (now_utc - last_ts).total_seconds() / 60
+            in_cooldown = elapsed_min < JANITOR_COOLDOWN_MIN
+
+        # 静默模式：首次弹窗后，已经弹了，且老板无操作，后续 3 次只记日志
+        in_silent = (silent_count > 0 and silent_count <= JANITOR_SILENT_AFTER
+                     and not cliff_drop)
+
+        # 决策逻辑
+        should_send_telegram = (not in_cooldown and not in_silent) or cliff_drop
+
+        # 构建原因列表
+        reasons = []
+        if age_h > SHADOW_TIMEOUT_H * 0.6:
+            reasons.append(f"持仓时间 {age_h:.1f}h 接近超时上限")
+        if pnl_pct < -1.0:
+            reasons.append(f"浮亏 {pnl_pct:.2f}%，入场逻辑受损")
+        if base_score - new_score > 8:
+            reasons.append(f"评分从 {base_score} 衰减至 {new_score:.0f}")
+        if cliff_drop:
+            reasons.append(f"⚡ 评分断崖下跌 {last_score - new_score:.0f} 分！无视冷却强制提醒")
+        original_factors = t.get("factors", [])
+        if original_factors:
+            reasons.append(f"原入场因子: {', '.join(original_factors[:3])}")
+
+        now_bj_str = (now_utc + WITA).strftime("%Y-%m-%d %H:%M")
+
+        if should_send_telegram:
+            # ── 发送 Telegram 警报 ──────────────────────────
+            cliff_badge = "🆘 断崖预警" if cliff_drop else "⚠️"
+            silence_hint = (f"\n  ℹ️ <i>本次为第 {silent_count + 1} 次提醒，"
+                            f"再沉默 {JANITOR_SILENT_AFTER - silent_count} 次后自动静默</i>"
+                            if silent_count > 0 else "")
+            msg = (
+                f"{cliff_badge} <b>【强制平仓建议】清道夫协议 V10.1</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🎯 持仓：<code>{sym}</code>\n"
+                f"📉 浮亏：<code>{pnl_pct:+.2f}%</code>  "
+                f"评分：<code>{new_score:.0f}/100</code>"
+                f"（跌破 {JANITOR_SCORE_ALERT} 分）\n"
+                f"⏳ 持仓时长：<code>{age_h:.1f}h</code>\n"
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🔍 <b>逻辑失效原因</b>\n"
+            )
+            for i, r in enumerate(reasons, 1):
+                msg += f"  {i}. {r}\n"
+            msg += (
+                f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"🚪 <b>建议操作</b>：立即市价平仓"
+                f"（止损参考 <code>{t.get('sl', 0):.4f}</code>）\n"
+                f"{silence_hint}\n"
+                f"⏰ {now_bj_str} 北京时间\n"
+                f"🔗 <i>V10.1 清道夫协议 · 保护本金优先</i>"
+            )
+            send_telegram(msg)
+            print(f"  [🧹 清道夫] ✉️ 已推送平仓建议 → {sym}  "
+                  f"{'[断崖]' if cliff_drop else ''}")
+
+            # 更新状态：重置冷却时间，累加静默计数
+            jstate[sym] = {
+                "last_alert_ts": now_utc.isoformat(),
+                "silent_count" : min(silent_count + 1, JANITOR_SILENT_AFTER + 1),
+                "last_score"   : round(new_score, 1),
+            }
+            state_dirty = True
+
+        else:
+            # ── 静默处理：只记日志，不推 Telegram ─────────────
+            reason_str = "冷却中" if in_cooldown else f"静默第{silent_count}次"
+            print(f"  [🧹 清道夫] 🔇 {sym[:14]} 已触发警报条件 "
+                  f"（{reason_str}，仅记录日志，不推送）"
+                  f"  分={new_score:.0f}  浮亏={pnl_pct:+.2f}%")
+            # 静默期间只更新 last_score，不重置 silent_count
+            jstate[sym] = {
+                "last_alert_ts": sdata.get("last_alert_ts", now_utc.isoformat()),
+                "silent_count" : silent_count,   # 保持不变，等老板平仓才重置
+                "last_score"   : round(new_score, 1),
+            }
+            state_dirty = True
+
+    if state_dirty:
+        _save_janitor_state(jstate)
+
+    # 清理已关闭持仓的状态
+    open_syms = {t["symbol"] for t in open_trades}
+    stale = [s for s in list(jstate.keys()) if s not in open_syms]
+    if stale:
+        for s in stale:
+            del jstate[s]
+        _save_janitor_state(jstate)
 
 
 # ══════════════════════════════════════════════════════════════
