@@ -15,7 +15,7 @@ run = "pnpm --filter @workspace/api-server run dev"
 [services.production]
 
 [services.production.run]
-args = ["node", "health_server.js"]
+args = ["node", "artifacts/api-server/health_server.js"]
 
 [services.production.run.env]
 PORT = "8080"
