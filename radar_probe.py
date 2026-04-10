@@ -41,6 +41,7 @@ import threading
 import requests
 import ccxt
 from datetime import datetime, timezone, timedelta
+import api_usage_tracker as _aut    # V10.1 API 财务审计模块
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 # ══════════════════════════════════════════════════════════════
@@ -611,6 +612,14 @@ def gemini_macro_audit(macro_state: dict, alpha_coins: list[dict]) -> tuple[int,
         )
 
         resp  = model.generate_content(prompt)
+        try:   # V10.1 API 成本追踪
+            _aut.record_gemini_call(
+                resp.usage_metadata.prompt_token_count,
+                resp.usage_metadata.candidates_token_count,
+                "macro_audit",
+            )
+        except Exception:
+            _aut.record_gemini_call(len(prompt)//4, len(resp.text)//4, "macro_audit")
         text  = resp.text.strip()
 
         # 提取评分
@@ -684,6 +693,14 @@ def gemini_geopolitical_audit(
         )
 
         resp = model.generate_content(prompt)
+        try:   # V10.1 API 成本追踪
+            _aut.record_gemini_call(
+                resp.usage_metadata.prompt_token_count,
+                resp.usage_metadata.candidates_token_count,
+                "geo_audit",
+            )
+        except Exception:
+            _aut.record_gemini_call(len(prompt)//4, len(resp.text)//4, "geo_audit")
         text = resp.text.strip()
         print(f"  [V5.1-Geo] 地缘政治审计完成")
         return text
@@ -1470,6 +1487,14 @@ def gemini_news_analysis(news_items: list[dict]) -> tuple[int, str]:
         )
 
         resp  = model.generate_content(prompt)
+        try:   # V10.1 API 成本追踪
+            _aut.record_gemini_call(
+                resp.usage_metadata.prompt_token_count,
+                resp.usage_metadata.candidates_token_count,
+                "news_analysis",
+            )
+        except Exception:
+            _aut.record_gemini_call(len(prompt)//4, len(resp.text)//4, "news_analysis")
         text  = resp.text.strip()
 
         # 从最后若干行提取数字评分
@@ -2666,6 +2691,14 @@ def build_self_evolution_report() -> str:
             conclusion = "系统处于低胜率区间，已启动降权保护，提高共振门槛。"
 
         lines.append(f"  💡 <b>今日结论</b>：{conclusion}\n")
+
+        # ── V10.1 API 成本审计（每日 08:30 巡检附加）────────────
+        try:
+            cost_block = _aut.build_cost_audit_block()
+            lines.append(cost_block)
+        except Exception as _ce:
+            lines.append(f"  ⚠️ 成本审计读取失败: {_ce}\n")
+
         return "".join(lines)
 
     except Exception as e:
@@ -2926,6 +2959,14 @@ def gemini_sniper_audit(
         )
 
         resp = model.generate_content(prompt)
+        try:   # V10.1 API 成本追踪
+            _aut.record_gemini_call(
+                resp.usage_metadata.prompt_token_count,
+                resp.usage_metadata.candidates_token_count,
+                "sniper_audit",
+            )
+        except Exception:
+            _aut.record_gemini_call(len(prompt)//4, len(resp.text)//4, "sniper_audit")
         text = resp.text.strip()
 
         # 解析评分
@@ -3142,6 +3183,14 @@ def gemini_patrol_audit(
         )
 
         resp = model.generate_content(prompt)
+        try:   # V10.1 API 成本追踪
+            _aut.record_gemini_call(
+                resp.usage_metadata.prompt_token_count,
+                resp.usage_metadata.candidates_token_count,
+                "patrol_audit",
+            )
+        except Exception:
+            _aut.record_gemini_call(len(prompt)//4, len(resp.text)//4, "patrol_audit")
         print(f"  [Gemini] 巡检点位方案已生成（强制输出模式）")
         return resp.text.strip()
 
@@ -3503,6 +3552,23 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     ③ 无 A 级信号 → 静默等待模式（极简 Telegram）
     ④ 有 A 级信号 → 全量实战简报 + 猎杀指令
     """
+    # ── V10.1 熔断检查：日费用超限时降频运行 ──────────────────
+    cb = _aut.check_circuit_breaker()
+    if cb["tripped"]:
+        msg = (
+            f"⚡ <b>API 熔断器触发</b>\n"
+            f"今日 Gemini 消耗: <b>${cb['spent_today']:.3f}</b> "
+            f"（限额: ${cb['limit']:.2f}）\n"
+            f"巡检将降至 <b>1小时</b> 间隔直至明日重置。"
+        )
+        print(f"  [CIRCUIT BREAKER] 熔断! 今日已耗 ${cb['spent_today']:.3f}")
+        try:
+            send_telegram(msg, parse_mode="HTML")
+        except Exception:
+            pass
+        global PATROL_HOURS
+        PATROL_HOURS = set(range(24))      # 每小时检查但不执行 Gemini
+
     print("  → 重新加载市场列表...")
     try:
         exchange.load_markets()
@@ -3516,6 +3582,9 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     class1 = get_class1(exchange)
     class2 = get_class2(exchange, markets)
     class3 = get_class3(exchange, markets)
+    # V10.1 Binance 市场调用计量（fetch_tickers=3轨 ≈ 3次，每轨 OHLCV ≈ 6次）
+    _aut.record_binance_calls(market=15, trade=0)
+    _aut.record_proxy_kb(kb=80 + 48)
     gainers, _ = get_class4(exchange)
     _, macro_state = check_macro_resonance(class1, class2, class3)
 
@@ -3616,6 +3685,9 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
         whale_syms.append(best_alt_sym)
     whale_hits = scan_whale_pulse(whale_syms)
     print(f"    巨鲸信号命中: {len(whale_hits)} 个")
+    # V10.1 OI/资金/RVOL/清算/鲸鱼 Binance 调用计量
+    _aut.record_binance_calls(market=20, trade=0)       # OI×4, FR×4, RVOL×2, liq×4, aggTrade×4=~20
+    _aut.record_proxy_kb(kb=15 * len(whale_syms) + 20) # aggTrade + liq approx
 
     # ── V10.0 五轨独立评分（传入新参数）─────────────────────────
     print("\n  [V10] 五轨研究路径评分（集成主权版）...")
