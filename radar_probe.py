@@ -132,6 +132,24 @@ VAS_MIN_PCT           = 0.05   # 动态仓位：最低 5% 本金
 VAS_MAX_PCT           = 0.20   # 动态仓位：最高 20% 本金
 MTF_PENALTY           = 15     # 多周期趋势未对齐时强制扣分
 
+# V10.1 集成战略版 — 战略心跳
+PRICE_POLLING_INTERVAL    = 300        # 价格哨兵：每 5 分钟轮询
+LIQUIDATION_SCAN_INTERVAL = 600        # 清算扫描：每 10 分钟
+NEWS_AUDIT_INTERVAL       = 3600       # 新闻 AI 审计：每 1 小时
+SENTINEL_PRICE_MOVE       = 3.0        # 紧急哨兵：价格异动 > 3% → 立即触发审计
+SENTINEL_WHALE_USDT       = 200_000    # 紧急哨兵：单笔巨鲸 > $200k → 立即触发审计
+SENTINEL_COOLDOWN_S       = 1800       # 哨兵触发后 30min 冷却，防止连续误触
+
+# V10.1 集成战略版 — 2026 策略框架
+EMA_BULL_SCORE_CAP    = 89       # EMA 未三线多头排列时，多单分数不可突破 90
+FGI_OVERSOLD_THRES    = 20       # F&G < 20 → 超跌奖励 +15 分
+FGI_OVERBOUGHT_THRES  = 80       # F&G > 80 → 强制止盈审计 Telegram
+FUNDING_HOT_THRESHOLD = 0.1      # 资金费率杀手：> 0.1% 视为过热
+FUNDING_HOT_PERIODS   = 6        # 连续 6 个结算周期（≈48h）全过热触发警报
+FUNDING_HISTORY_FILE  = "funding_history.json"
+SL_LOCK_PROFIT_PCT    = 50.0     # 止损锁定：浮盈 ≥ 50% 时自动将 SL 移至成本+1%
+SL_LOCK_COST_PLUS     = 1.0      # 止损锁定位移：成本价 +1%
+
 # V10.0 集成主权版
 WHALE_SCORE_THRESHOLD = 100_000   # 巨鲸博弈评分：单笔 > $100k USDT（V9 升级）
 REGIME_WAR_WTI_THRES  = 2.0       # 战争/避险模式触发：WTI 波动 > 2%
@@ -1622,6 +1640,16 @@ def check_shadow_trades(exchange: ccxt.binance) -> int:
         tp2   = t["tp2"]
         sl    = t["sl"]
 
+        # ── V10.1 止损锁定：浮盈 ≥ 50% 时自动将 SL 移至成本+1% ─
+        cur_pnl_pct = (price - entry) / entry * 100
+        locked_sl   = round(entry * (1 + SL_LOCK_COST_PLUS / 100), 8)
+        if cur_pnl_pct >= SL_LOCK_PROFIT_PCT and sl < locked_sl:
+            t["sl"] = locked_sl
+            sl      = locked_sl
+            changed += 1
+            print(f"  [V10.1-SL锁] {sym} 浮盈{cur_pnl_pct:.1f}% ≥ {SL_LOCK_PROFIT_PCT:.0f}%"
+                  f"  → SL 自动锁定至成本+{SL_LOCK_COST_PLUS:.0f}%: {locked_sl:.6f}")
+
         if price >= tp2:
             pnl = (tp2 - entry) / entry * 100
             t["status"]    = "tp2"
@@ -1761,6 +1789,8 @@ def study_mainstream(
     oi_data    : dict | None = None,   # V10.0 合约持仓量 OI
     fund_data  : dict | None = None,   # V10.0 资金费率
     regime     : dict | None = None,   # V10.0 市场机制
+    ema_data   : dict | None = None,   # V10.1 日线 EMA 三线排列
+    fgi        : dict | None = None,   # V10.1 F&G 情绪指数
 ) -> dict:
     """
     V10.0 主流币赛道分析 (BTC / ETH / SOL)。
@@ -1819,11 +1849,31 @@ def study_mainstream(
             mtf_note = " [MTF 3/3✓]"
 
     score = base_score
+
+    # ── V10.1 F&G 情绪熔断：超跌奖励 +15 ────────────────────
+    fgi_note = ""
+    if fgi and fgi.get("available"):
+        fgi_val = fgi["value"]
+        if fgi_val < FGI_OVERSOLD_THRES:
+            score    = min(100, score + 15)
+            fgi_note = f" [😱FGI={fgi_val}超跌+15]"
+        elif fgi_val > FGI_OVERBOUGHT_THRES:
+            fgi_note = f" [🤑FGI={fgi_val}过热⚠️]"
+
+    # ── V10.1 EMA 三线排列门控：未对齐时评分封顶 89 ─────────
+    ema_note = ""
+    if ema_data and ema_data.get("available"):
+        if not ema_data.get("bull_aligned"):
+            score    = min(score, EMA_BULL_SCORE_CAP)
+            ema_note = f" [EMA❌封顶{EMA_BULL_SCORE_CAP}]"
+        else:
+            ema_note = " [EMA✅三线多头]"
+
     grade = "A" if cnt >= CONFLUENCE_GATE and score >= V6_WIN_RATE_GATE else (
             "B" if cnt >= 2 else "C")
 
     signal_sym = "BTC/USDT:USDT" if btc_pct >= eth_pct else "ETH/USDT:USDT"
-    oi_str = f"  OI {oi_chg:+.1f}%" if oi_data and oi_data.get("available") else ""
+    oi_str   = f"  OI {oi_chg:+.1f}%" if oi_data and oi_data.get("available") else ""
     fund_str = f"  资金费{fund_rt:+.3f}%" if fund_data and fund_data.get("available") else ""
     return {
         "track"        : "mainstream",
@@ -1836,7 +1886,7 @@ def study_mainstream(
         "is_confluent" : grade == "A",
         "mtf_note"     : mtf_note,
         "summary"      : (f"BTC {btc_pct:+.2f}%  ETH {eth_pct:+.2f}%  SOL {sol_pct:+.2f}%"
-                          f"{oi_str}{fund_str}{mtf_note}{regime_note}"),
+                          f"{oi_str}{fund_str}{mtf_note}{regime_note}{fgi_note}{ema_note}"),
     }
 
 
@@ -2228,6 +2278,156 @@ def get_mtf_alignment(exchange: ccxt.binance, symbol: str) -> dict:
 
 
 # ══════════════════════════════════════════════════════════════
+# ══════════════════════════════════════════════════════════════
+# V10.1 ① EMA 趋势审计（21/55/200 日线 EMA）
+# ══════════════════════════════════════════════════════════════
+def get_ema_alignment_daily(
+    exchange: ccxt.binance, symbol: str = "BTC/USDT:USDT"
+) -> dict:
+    """
+    V10.1 趋势审计：计算日线 21/55/200 EMA。
+    三线多头排列 = price > EMA21 > EMA55 > EMA200。
+    仅当条件满足时，主流多单评分方可突破 90 分（EMA_BULL_SCORE_CAP 门控）。
+    """
+    result = {
+        "ema21": None, "ema55": None, "ema200": None,
+        "price": None, "bull_aligned": False, "available": False,
+    }
+    try:
+        ohlcv  = exchange.fetch_ohlcv(symbol, "1d", limit=210)
+        if len(ohlcv) < 55:
+            return result
+        closes = [c[4] for c in ohlcv]
+
+        def _ema(prices: list, period: int) -> float:
+            k   = 2.0 / (period + 1)
+            val = sum(prices[:period]) / period   # SMA 种子
+            for p in prices[period:]:
+                val = p * k + val * (1.0 - k)
+            return val
+
+        price  = closes[-1]
+        ema21  = _ema(closes, 21)  if len(closes) >= 21  else None
+        ema55  = _ema(closes, 55)  if len(closes) >= 55  else None
+        ema200 = _ema(closes, 200) if len(closes) >= 200 else None
+
+        bull_aligned = (
+            ema21 is not None and ema55 is not None and ema200 is not None
+            and price > ema21 > ema55 > ema200
+        )
+        result.update({
+            "ema21"      : round(ema21,  2) if ema21  else None,
+            "ema55"      : round(ema55,  2) if ema55  else None,
+            "ema200"     : round(ema200, 2) if ema200 else None,
+            "price"      : round(price,  2),
+            "bull_aligned": bull_aligned,
+            "available"  : True,
+        })
+        tag = "✅ 三线多头" if bull_aligned else "❌ 未对齐"
+        e21s = f"{ema21:.0f}" if ema21 else "N/A"
+        e55s = f"{ema55:.0f}" if ema55 else "N/A"
+        e200s = f"{ema200:.0f}" if ema200 else "N/A"
+        print(f"  [V10.1-EMA] 日线 EMA21={e21s}  EMA55={e55s}  EMA200={e200s}  {tag}")
+    except Exception as e:
+        print(f"  [WARN] EMA 日线计算失败: {e}")
+    return result
+
+
+# ══════════════════════════════════════════════════════════════
+# V10.1 ② F&G 情绪熔断（Alternative.me Fear & Greed Index）
+# ══════════════════════════════════════════════════════════════
+def get_fear_greed_index() -> dict:
+    """
+    V10.1 情绪熔断：从 Alternative.me 获取最新 F&G 指数（无需 API Key）。
+    < 20 → 超跌奖励 +15；> 80 → 触发止盈审计 Telegram。
+    """
+    result = {"value": 50, "classification": "Neutral", "available": False}
+    try:
+        r = requests.get(
+            "https://api.alternative.me/fng/?limit=1",
+            proxies=PROXIES, timeout=10,
+        )
+        if r.status_code == 200:
+            data = r.json().get("data", [{}])[0]
+            val  = int(data.get("value", 50))
+            cls  = data.get("value_classification", "Neutral")
+            result = {"value": val, "classification": cls, "available": True}
+            if val < FGI_OVERSOLD_THRES:
+                emoji = "😱 极度恐慌"
+            elif val > FGI_OVERBOUGHT_THRES:
+                emoji = "🤑 极度贪婪"
+            else:
+                emoji = "😐 中性"
+            print(f"  [V10.1-FGI] 贪婪恐惧指数: {val} ({cls}) {emoji}")
+    except Exception as e:
+        print(f"  [WARN] F&G 指数获取失败: {e}")
+    return result
+
+
+# ══════════════════════════════════════════════════════════════
+# V10.1 ③ 资金费率杀手（连续 48h 过热追踪）
+# ══════════════════════════════════════════════════════════════
+def _load_funding_history() -> list:
+    try:
+        with open(FUNDING_HISTORY_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def _save_funding_history(history: list) -> None:
+    try:
+        with open(FUNDING_HISTORY_FILE, "w") as f:
+            json.dump(history[-(FUNDING_HOT_PERIODS * 4):], f, indent=2)
+    except Exception as e:
+        print(f"  [WARN] 资金费率历史保存失败: {e}")
+
+
+def check_funding_rate_killer(
+    symbol: str = "BTC/USDT:USDT",
+) -> dict:
+    """
+    V10.1 资金费率杀手：记录每次巡检的 BTC 资金费率。
+    若连续 FUNDING_HOT_PERIODS（≈48h）均 > FUNDING_HOT_THRESHOLD，
+    标记 hot=True，触发清算热力图追踪 + Telegram 多头踩踏预警。
+    """
+    result = {"hot": False, "consecutive_periods": 0, "latest_rate": None}
+    try:
+        fund = get_funding_rate(symbol)
+        rate = fund.get("rate") if fund.get("available") else None
+        if rate is None:
+            return result
+
+        history = _load_funding_history()
+        history.append({
+            "ts"  : datetime.now(timezone.utc).isoformat(),
+            "rate": rate,
+        })
+        _save_funding_history(history)
+
+        # 取最近 N 个周期
+        recent     = history[-FUNDING_HOT_PERIODS:]
+        hot        = (len(recent) >= FUNDING_HOT_PERIODS
+                      and all(h["rate"] > FUNDING_HOT_THRESHOLD for h in recent))
+        consec     = sum(1 for h in reversed(recent)
+                         if h["rate"] > FUNDING_HOT_THRESHOLD)
+
+        result = {
+            "hot"               : hot,
+            "consecutive_periods": consec,
+            "latest_rate"       : round(rate, 4),
+        }
+        if hot:
+            print(f"  [V10.1-FR杀手] ⚠️ 资金费率连续过热 {consec}周期 ≈{consec*8}h！"
+                  f"  最新={rate:+.4f}%  多头踩踏风险激活！")
+        else:
+            print(f"  [V10.1-FR] 资金费率={rate:+.4f}%  "
+                  f"过热计数={consec}/{FUNDING_HOT_PERIODS}（{consec*8}h）")
+    except Exception as e:
+        print(f"  [WARN] 资金费率杀手检查失败: {e}")
+    return result
+
+
 # V7.0 ③ 巨鲸扫描 Whale Pulse
 # ══════════════════════════════════════════════════════════════
 def scan_whale_pulse(symbols: list[str]) -> list[dict]:
@@ -3718,14 +3918,64 @@ def run_patrol(proxy_ip: str, exchange: ccxt.binance) -> None:
     whale_hits = scan_whale_pulse(whale_syms)
     print(f"    巨鲸信号命中: {len(whale_hits)} 个")
     # V10.1 OI/资金/RVOL/清算/鲸鱼 Binance 调用计量
-    _aut.record_binance_calls(market=20, trade=0)       # OI×4, FR×4, RVOL×2, liq×4, aggTrade×4=~20
-    _aut.record_proxy_kb(kb=15 * len(whale_syms) + 20) # aggTrade + liq approx
+    _aut.record_binance_calls(market=20, trade=0)
+    _aut.record_proxy_kb(kb=15 * len(whale_syms) + 20)
+
+    # ── V10.1 战略框架：EMA 趋势审计 ─────────────────────────
+    print("\n  [V10.1] EMA 三线趋势审计（21/55/200 日线）...")
+    ema_data = get_ema_alignment_daily(exchange, "BTC/USDT:USDT")
+
+    # ── V10.1 战略框架：F&G 情绪熔断 ──────────────────────────
+    print("\n  [V10.1] F&G 贪婪恐惧指数...")
+    fgi = get_fear_greed_index()
+
+    # F&G > 80 → 止盈审计 Telegram
+    if fgi.get("available") and fgi["value"] > FGI_OVERBOUGHT_THRES:
+        now_bj_str = (datetime.now(timezone.utc) + WITA).strftime("%H:%M")
+        fgi_alert = (
+            f"🤑 <b>F&G 极度贪婪止盈审计</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"恐惧贪婪指数：<b>{fgi['value']}</b>（{fgi['classification']}）\n"
+            f"⚠️ 市场过度贪婪，多头风险上升\n"
+            f"📋 建议：检查开仓止盈位，锁定 30-50% 利润\n"
+            f"🔕 避免追高，等待回调信号\n"
+            f"⏰ {now_bj_str} 北京时间 · V10.1 情绪熔断"
+        )
+        send_telegram(fgi_alert)
+        print(f"  [V10.1-FGI] ✉️ 止盈审计已推送（FGI={fgi['value']}）")
+
+    # ── V10.1 战略框架：资金费率杀手（48h 追踪）──────────────
+    print("\n  [V10.1] 资金费率杀手（48h 连续过热检测）...")
+    fr_killer = check_funding_rate_killer("BTC/USDT:USDT")
+
+    # 资金费率连续过热 → 清算热力图追踪 + 预警
+    if fr_killer.get("hot"):
+        liq_hot_syms = ["BTC/USDT:USDT", "ETH/USDT:USDT"]
+        liq_hot = liquidation_map_scan(liq_hot_syms, price_snap)
+        danger_zones = [lr for lr in liq_hot if lr["is_danger_zone"]]
+        now_bj_str = (datetime.now(timezone.utc) + WITA).strftime("%H:%M")
+        fr_msg = (
+            f"⚡ <b>资金费率杀手预警</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"BTC 资金费率连续 {fr_killer['consecutive_periods']} 个周期 "
+            f"（≈{fr_killer['consecutive_periods']*8}h）> {FUNDING_HOT_THRESHOLD}%\n"
+            f"当前费率：<code>{fr_killer['latest_rate']:+.4f}%</code>\n"
+            f"🔥 多头过度挤压，清算踩踏风险激活！\n"
+        )
+        if danger_zones:
+            fr_msg += f"🔴 发现 {len(danger_zones)} 个高密度爆仓区：\n"
+            for dz in danger_zones[:3]:
+                fr_msg += f"  • {dz['raw']} 密度={dz['liq_density_usdt']:,.0f}USDT\n"
+        fr_msg += f"⏰ {now_bj_str} 北京时间 · V10.1 资金费率杀手"
+        send_telegram(fr_msg)
+        print(f"  [V10.1-FR杀手] ✉️ 多头踩踏预警已推送！")
 
     # ── V10.0 五轨独立评分（传入新参数）─────────────────────────
-    print("\n  [V10] 五轨研究路径评分（集成主权版）...")
+    print("\n  [V10] 五轨研究路径评分（集成战略版）...")
     t_main   = study_mainstream(class1, trends_6h, macro_mkt, weights,
                                 mtf_data=btc_mtf, oi_data=btc_oi,
-                                fund_data=btc_fund, regime=regime)
+                                fund_data=btc_fund, regime=regime,
+                                ema_data=ema_data, fgi=fgi)
     t_alts   = study_alts(patrol_social, news_items, gainers, weights,
                            mtf_data=alt_mtf, rvol_data=alt_rvol,
                            whale_hits=whale_hits, regime=regime)
@@ -4068,8 +4318,8 @@ def main():
     args = parser.parse_args()
 
     print("═" * 62)
-    print("  Sovereign Hunter V5.0: Iron Law Executor")
-    print("  铁律执行官 · 极简 Telegram · 影子战绩系统 · 自动下单")
+    print("  Sovereign Hunter V10.1: 集成战略版 Iron Law Executor")
+    print("  EMA三线门控 · F&G情绪熔断 · 资金费率杀手 · 止损锁定 · 价格哨兵")
     print("  猎杀指令仅在评分≥90时弹出 · 5%亏损守卫自动休眠")
     print("═" * 62)
 
@@ -4146,6 +4396,12 @@ def main():
     last_hb_hour      = None   # (date, hour) 防重复心跳写入
     last_janitor_key  = None   # (date, hour, 30min_slot) 清道夫协议防重复
 
+    # ── V10.1 战略心跳：哨兵状态 ─────────────────────────────
+    _sentinel_prices  : dict  = {}    # {symbol: last_known_price}
+    _last_price_ts    : float = 0.0   # 上次价格轮询时间戳
+    _last_liq_ts      : float = 0.0   # 上次清算扫描时间戳
+    _last_sentinel_ts : float = 0.0   # 上次哨兵触发时间戳（冷却用）
+
     now_bj = datetime.now(timezone.utc) + WITA
     print(f"  ⏰ 下次实战简报：{_next_patrol_str(now_bj.hour)} 北京时间")
     write_heartbeat("STARTUP", f"代理={proxy_ip}")
@@ -4196,6 +4452,47 @@ def main():
                 except Exception as je:
                     print(f"  [WARN] 清道夫协议异常: {je}")
                 last_janitor_key = janitor_key
+
+            # ── V10.1 战略心跳：价格哨兵（每 5 分钟）────────────
+            _now_ts = time.time()
+            if _now_ts - _last_price_ts >= PRICE_POLLING_INTERVAL:
+                _last_price_ts = _now_ts
+                try:
+                    _sentinel_syms = ["BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT"]
+                    _sentinel_fired = False
+                    for _ssym in _sentinel_syms:
+                        try:
+                            _stk    = exchange.fetch_ticker(_ssym)
+                            _sprice = _stk.get("last") or 0.0
+                            if _ssym in _sentinel_prices and _sprice > 0:
+                                _move = abs(_sprice - _sentinel_prices[_ssym]) / _sentinel_prices[_ssym] * 100
+                                if (_move >= SENTINEL_PRICE_MOVE
+                                        and _now_ts - _last_sentinel_ts >= SENTINEL_COOLDOWN_S
+                                        and not _sentinel_fired):
+                                    print(f"  [⚡哨兵] {_ssym} 异动 {_move:+.1f}% "
+                                          f"（>{SENTINEL_PRICE_MOVE}%） → 立即触发全量审计！")
+                                    write_heartbeat("SENTINEL_PRICE", f"{_ssym} {_move:+.1f}%")
+                                    _last_sentinel_ts = _now_ts
+                                    _sentinel_fired   = True
+                                    run_patrol(proxy_ip, exchange)
+                            _sentinel_prices[_ssym] = _sprice
+                        except Exception:
+                            pass
+
+                    # 巨鲸哨兵：检查最新 AggTrade 是否出现 > $200k 大单
+                    if not _sentinel_fired:
+                        _whale_check = scan_whale_pulse(["BTC/USDT:USDT"])
+                        for _wh in _whale_check:
+                            if (_wh.get("usdt_vol", 0) >= SENTINEL_WHALE_USDT
+                                    and _now_ts - _last_sentinel_ts >= SENTINEL_COOLDOWN_S):
+                                print(f"  [⚡哨兵] 巨鲸单 ${_wh['usdt_vol']:,.0f}"
+                                      f"（>${SENTINEL_WHALE_USDT/1000:.0f}k）→ 立即触发全量审计！")
+                                write_heartbeat("SENTINEL_WHALE", f"${_wh['usdt_vol']:,.0f}")
+                                _last_sentinel_ts = _now_ts
+                                run_patrol(proxy_ip, exchange)
+                                break
+                except Exception as _se:
+                    print(f"  [WARN] 价格哨兵轮询异常: {_se}")
 
             # ── 今日亏损守卫──────────────────────────────────────
             is_safe, today_pnl = daily_loss_guard()
