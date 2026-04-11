@@ -36,6 +36,10 @@ args = "Sovereign Hunter V4.1"
 task = "workflow.run"
 args = "RAVE Apex Hunt"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Deep Loop V10.6"
+
 [[workflows.workflow]]
 name = "Intelligence Hunter V2"
 author = "agent"
@@ -88,6 +92,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "python3.11 rave_apex_hunt.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "Deep Loop V10.6"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python3.11 deep_loop_v10_6.py"
 
 [workflows.workflow.metadata]
 outputType = "console"

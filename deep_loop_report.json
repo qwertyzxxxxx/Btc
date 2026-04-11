@@ -1,0 +1,67 @@
+{
+  "timestamp_bj": "2026-04-11 10:35",
+  "correction_log": [
+    {
+      "round": 1,
+      "diagnosis": "市场普跌下，山寨币趋势跟踪信号普遍失效，导致大量交易出现较大回撤，未能捕捉到预期的5%涨幅。",
+      "comment": "降低EMA交叉和MACD信号权重，增加成交量和RAVE关联性权重，以更好地适应当前震荡偏弱的市场环境。RAVE的超跌反弹特性在普跌行情下可能更具参考价值。",
+      "old_w": {
+        "ema_cross": 0.3,
+        "macd_bull": 0.25,
+        "rsi_bounce": 0.2,
+        "vol_spike": 0.15,
+        "rave_corr": 0.1
+      },
+      "new_w": {
+        "ema_cross": 0.25,
+        "macd_bull": 0.2,
+        "rsi_bounce": 0.15,
+        "vol_spike": 0.2,
+        "rave_corr": 0.2
+      },
+      "avg_hr": 13.0
+    },
+    {
+      "round": 2,
+      "diagnosis": "市场普跌背景下，山寨币趋势跟踪信号普遍失效，未能有效捕捉超跌反弹或趋势延续，表现为高回撤和低命中率，说明信号对当前弱势市场适应性不足。",
+      "comment": "降低对EMA交叉和MACD信号的依赖，增加对成交量变化和RAVE相关性的关注，以适应当前市场对突发性上涨的反应。",
+      "old_w": {
+        "ema_cross": 0.25,
+        "macd_bull": 0.2,
+        "rsi_bounce": 0.15,
+        "vol_spike": 0.2,
+        "rave_corr": 0.2
+      },
+      "new_w": {
+        "ema_cross": 0.2,
+        "macd_bull": 0.15,
+        "rsi_bounce": 0.1,
+        "vol_spike": 0.25,
+        "rave_corr": 0.3
+      },
+      "avg_hr": 13.1
+    },
+    {
+      "round": 3,
+      "diagnosis": "最终轮 — 无需再修正",
+      "avg_hr": 10.5,
+      "new_w": {
+        "ema_cross": 0.2,
+        "macd_bull": 0.15,
+        "rsi_bounce": 0.1,
+        "vol_spike": 0.25,
+        "rave_corr": 0.3
+      }
+    }
+  ],
+  "final_weights": {
+    "ema_cross": 0.2,
+    "macd_bull": 0.15,
+    "rsi_bounce": 0.1,
+    "vol_spike": 0.25,
+    "rave_corr": 0.3
+  },
+  "final_avg_hit_rate": 10.5,
+  "ok_coins": [],
+  "moonshots": []
+}
