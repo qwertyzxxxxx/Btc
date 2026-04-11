@@ -1,0 +1,1346 @@
+请基于以下完整规格，对现有系统进行重构优化。
+保留所有现有七层漏斗逻辑，在此基础上升级架构。
+
+================================================================
+## 核心原则
+================================================================
+
+1. 七层漏斗逻辑完整保留，不得删改任何现有判断条件
+2. 在现有基础上新增：CryptoQuant链上验证层（第5.5层）
+3. 自我进化引擎全面升级，覆盖所有七层参数
+4. 代码结构重组为清晰模块，每层独立文件
+5. 所有阈值参数集中在config.py，禁止硬编码散落各处
+
+================================================================
+## 文件结构（完整重构）
+================================================================
+
+/signal_bot
+  main.py                 # 调度器入口
+  config.py               # 全局参数（所有阈值集中于此）
+  
+  # ── 数据采集层 ──────────────────────────────────────
+  feeds/
+    binance_feed.py       # 币安K线/成交量/公告
+    coinglass_feed.py     # 衍生品：爆仓/OI/资金费率
+    cryptoquant_feed.py   # 链上：交易所净流/巨鲸/SSR
+    cryptopanic_feed.py   # 新闻情绪
+    lunarcrush_feed.py    # 社交热度
+  
+  # ── 七层漏斗 ────────────────────────────────────────
+  funnel/
+    layer1_pool.py        # 第一层：候选池筛选
+    layer2_scoring.py     # 第二层：五大信号打分
+    layer3_coinglass.py   # 第三层：轧空加分
+    layer4_gate.py        # 第四层：摸顶/Gamma门控
+    layer5_cryptoquant.py # 第五层：CryptoQuant宏观门控
+    layer55_onchain.py    # 第5.5层：链上深度验证（新增）
+    layer6_threshold.py   # 第六层：推送阈值
+    layer7_whitelist.py   # 第七层：频道白名单
+  
+  # ── 核心引擎 ────────────────────────────────────────
+  engine/
+    signal_fusion.py      # 信号融合（串联七层）
+    gemini_analyst.py     # Gemini AI裁判
+    evolution.py          # 自我进化引擎
+    discipline.py         # 交易纪律守护
+  
+  # ── 输出层 ──────────────────────────────────────────
+  output/
+    notifier.py           # Telegram推送
+    database.py           # SQLite存储
+    backtest.py           # 回测模块
+
+
+================================================================
+## config.py（所有参数集中，进化引擎可修改此文件）
+================================================================
+
+# ── 资产池 ──────────────────────────────────────────────────
+MAJOR_SYMBOLS  = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+MACRO_SYMBOLS  = ["XAUUSDT", "XAGUSDT", "PAXGUSDT", "XAUTUSDT"]
+ALTCOIN_MIN_VOLUME_USDT = 50_000_000   # 5000万门槛
+ALTCOIN_TOP_N           = 40           # 取Top40
+ALTCOIN_SCAN_DELAY      = 0.3          # 限速0.3s/枚
+
+# ── 第二层：五大信号权重 ─────────────────────────────────────
+SCORE_VOLUME_SPIKE      = 25   # A: 成交量异常
+SCORE_BB_BREAKOUT       = 20   # B: 布林带突破
+SCORE_FUNDING_EXTREME   = 20   # C: 资金费率极端
+SCORE_BINANCE_ANNOUNCE  = 20   # D: 币安公告
+SCORE_LIQ_CLUSTER       = 15   # E: 爆仓集群
+BASE_MAX_SCORE          = 100
+
+# ── 第二层：触发阈值 ─────────────────────────────────────────
+VOLUME_SPIKE_RATIO      = 5.0   # 1H量 > 20周期均值×5倍
+VOLUME_SPIKE_PERIOD     = 20    # 均值周期
+BB_WIDTH_THRESHOLD      = 0.025 # 带宽 < 2.5%
+FUNDING_EXTREME_LOW     = -0.0005  # < -0.05%
+FUNDING_EXTREME_HIGH    = 0.0015   # > +0.15%
+
+# ── 第三层：CoinGlass轧空 ────────────────────────────────────
+COINGLASS_SHORT_SQUEEZE_SCORE    = 15   # 额外加分
+COINGLASS_SHORT_CLUSTER_MIN_USD  = 20_000_000  # $20M门槛
+COINGLASS_SHORT_CLUSTER_RANGE    = 0.03 # 价格上方3%内
+TOTAL_MAX_SCORE                  = 115  # 含轧空后上限
+
+# 多头保护（DUMP防御）
+DUMP_DEFENSE_FUNDING_HIGH        = 0.001  # 资金费 > 0.1%
+DUMP_DEFENSE_OI_SURGE_PCT        = 0.15   # OI暴增15%
+
+# ── 第四层：摸顶/Gamma门控 ──────────────────────────────────
+RAVE_SURGE_THRESHOLD    = 0.80   # 24H涨幅 > 80%
+RAVE_BUY_RATIO          = 0.55   # 买单占比 > 55%
+
+# ── 第五层：CryptoQuant宏观门控 ─────────────────────────────
+CQ_NETFLOW_HOURS        = 4      # 连续净流出≥4H
+CQ_SSR_LOW_PERCENTILE   = 0.20   # SSR历史20%分位
+
+# ── 第5.5层：链上深度验证（新增）────────────────────────────
+ONCHAIN_WHALE_RATIO_HIGH     = 0.85   # 巨鲸比例>85%触发警告
+ONCHAIN_EXCHANGE_INFLOW_WARN = 5000   # 单次流入>5000BTC警告
+ONCHAIN_STABLECOIN_SURGE_PCT = 0.10   # 稳定币流入增加>10%=买盘
+ONCHAIN_MINER_FLOW_WARN      = 1000   # 矿工→交易所>1000BTC警告
+
+# ── 第六层：推送阈值 ─────────────────────────────────────────
+PUSH_THRESHOLD          = 60     # ≥60推送，<60仅记录
+SQUEEZE_MIN_SCORE       = 75     # 轧空触发后最低75分
+
+# ── 第七层：白名单 ───────────────────────────────────────────
+VALID_TRACKS = ["MAJOR", "MACRO", "ALTCOIN"]
+
+# ── 扫描频率 ─────────────────────────────────────────────────
+SCAN_INTERVAL_SECONDS   = 300    # 5分钟扫描一次
+POOL_REFRESH_HOUR       = 0      # 每日00:00刷新候选池
+CQ_REFRESH_MINUTES      = 30     # CryptoQuant每30分钟刷新
+EVOLUTION_HOURS         = 48     # 每48小时进化一次
+DAILY_REPORT_HOUR_CN    = 8      # 北京时间早8点日报
+
+# ── Telegram频道 ─────────────────────────────────────────────
+TG_CHANNELS = {
+    "MAJOR":   "TELEGRAM_CHAT_ID_MAJOR",
+    "MACRO":   "TELEGRAM_CHAT_ID_MACRO",
+    "ALTCOIN": "TELEGRAM_CHAT_ID_ALTCOIN",
+    "REPORT":  "TELEGRAM_CHAT_ID_REPORT",
+}
+
+
+================================================================
+## layer1_pool.py（第一层：候选池）
+================================================================
+
+class CandidatePool:
+    """
+    每日00:00刷新，生成三轨候选列表
+    """
+
+    def refresh(self, binance_feed) -> dict:
+        """
+        返回：{
+          "MAJOR":  ["BTCUSDT","ETHUSDT","SOLUSDT"],
+          "MACRO":  ["XAUUSDT","XAGUSDT","PAXGUSDT","XAUTUSDT"],
+          "ALTCOIN": [...Top40...]
+        }
+        """
+        altcoins = self._get_altcoin_pool(binance_feed)
+        return {
+            "MAJOR":   MAJOR_SYMBOLS,
+            "MACRO":   MACRO_SYMBOLS,
+            "ALTCOIN": altcoins,
+        }
+
+    def _get_altcoin_pool(self, binance_feed) -> list:
+        """
+        1. 获取全市场所有USDT永续合约
+        2. 过滤24H成交量 < 5000万USDT
+        3. 排除MAJOR和MACRO中的币种
+        4. 按成交量降序取Top40
+        5. 结果缓存到内存，供当日使用
+        """
+        all_symbols = binance_feed.get_all_usdt_perps()
+        exclude     = set(MAJOR_SYMBOLS + MACRO_SYMBOLS)
+        candidates  = []
+
+        for sym in all_symbols:
+            if sym in exclude:
+                continue
+            vol = binance_feed.get_24h_volume(sym)
+            if vol >= ALTCOIN_MIN_VOLUME_USDT:
+                candidates.append({"symbol": sym, "volume": vol})
+
+        candidates.sort(key=lambda x: x["volume"], reverse=True)
+        return [c["symbol"] for c in candidates[:ALTCOIN_TOP_N]]
+
+
+================================================================
+## layer2_scoring.py（第二层：五大信号打分）
+================================================================
+
+class SignalScorer:
+    """
+    五大信号独立计算，每5分钟对所有候选币运行
+    """
+
+    def score(self, symbol: str, track: str,
+              binance_feed, coinglass_feed) -> dict:
+        """
+        返回：{
+          score: int,
+          direction: LONG/SHORT/NEUTRAL,
+          signals_triggered: list,
+          raw_scores: dict
+        }
+        """
+        total   = 0
+        signals = []
+        raw     = {}
+
+        # A: 成交量异常（最强信号）
+        vol_score, vol_dir, vol_detail = self._check_volume_spike(symbol, binance_feed)
+        total += vol_score
+        raw["volume"] = vol_score
+        if vol_score > 0:
+            signals.append(f"📊 {vol_detail}")
+
+        # B: 布林带突破
+        bb_score, bb_dir, bb_detail = self._check_bb_breakout(symbol, binance_feed)
+        total += bb_score
+        raw["bb"] = bb_score
+        if bb_score > 0:
+            signals.append(f"📈 {bb_detail}")
+
+        # C: 资金费率极端
+        fr_score, fr_dir, fr_detail = self._check_funding_extreme(symbol, coinglass_feed)
+        total += fr_score
+        raw["funding"] = fr_score
+        if fr_score > 0:
+            signals.append(f"💰 {fr_detail}")
+
+        # D: 币安公告
+        ann_score, ann_dir, ann_detail = self._check_announcement(symbol, binance_feed)
+        total += ann_score
+        raw["announce"] = ann_score
+        if ann_score > 0:
+            signals.append(f"📢 {ann_detail}")
+
+        # E: 爆仓集群
+        liq_score, liq_dir, liq_detail = self._check_liq_cluster(symbol, coinglass_feed)
+        total += liq_score
+        raw["liquidation"] = liq_score
+        if liq_score > 0:
+            signals.append(f"💥 {liq_detail}")
+
+        # 综合方向投票
+        directions = [d for d in [vol_dir, bb_dir, fr_dir, ann_dir, liq_dir] if d != "NEUTRAL"]
+        long_votes  = directions.count("LONG")
+        short_votes = directions.count("SHORT")
+        direction = "LONG" if long_votes > short_votes else (
+                    "SHORT" if short_votes > long_votes else "NEUTRAL")
+
+        return {
+            "score":             min(total, BASE_MAX_SCORE),
+            "direction":         direction,
+            "signals_triggered": signals,
+            "raw_scores":        raw,
+        }
+
+    def _check_volume_spike(self, symbol, feed) -> tuple:
+        """
+        1H成交量 > 20周期均量 × 5倍 → +25分
+        3倍~5倍 → +12分（部分触发）
+        返回：(score, direction, detail)
+        """
+        df = feed.get_ohlcv(symbol, "1h", limit=21)
+        if df is None or len(df) < 21:
+            return 0, "NEUTRAL", ""
+
+        current_vol = df["volume"].iloc[-1]
+        avg_vol     = df["volume"].iloc[-21:-1].mean()
+        ratio       = current_vol / avg_vol if avg_vol > 0 else 0
+
+        if ratio >= VOLUME_SPIKE_RATIO:
+            price_up = df["close"].iloc[-1] > df["open"].iloc[-1]
+            direction = "LONG" if price_up else "SHORT"
+            return SCORE_VOLUME_SPIKE, direction, f"量比{ratio:.1f}x爆量"
+        elif ratio >= 3.0:
+            price_up = df["close"].iloc[-1] > df["open"].iloc[-1]
+            direction = "LONG" if price_up else "SHORT"
+            return SCORE_VOLUME_SPIKE // 2, direction, f"量比{ratio:.1f}x放量"
+        return 0, "NEUTRAL", ""
+
+    def _check_bb_breakout(self, symbol, feed) -> tuple:
+        """
+        布林带宽度 < 2.5% → 蓄力中
+        + 价格突破上轨 → LONG +20
+        + 价格跌破下轨 → SHORT +20
+        带宽极窄但未突破 → +10（预警）
+        """
+        df = feed.get_ohlcv(symbol, "1h", limit=30)
+        if df is None or len(df) < 20:
+            return 0, "NEUTRAL", ""
+
+        import ta
+        bb = ta.volatility.BollingerBands(df["close"], window=20, window_dev=2)
+        upper  = bb.bollinger_hband().iloc[-1]
+        lower  = bb.bollinger_lband().iloc[-1]
+        mid    = bb.bollinger_mavg().iloc[-1]
+        price  = df["close"].iloc[-1]
+        width  = (upper - lower) / mid if mid > 0 else 0
+
+        if width < BB_WIDTH_THRESHOLD:
+            if price > upper:
+                return SCORE_BB_BREAKOUT, "LONG", f"BB宽{width*100:.2f}%突破上轨"
+            elif price < lower:
+                return SCORE_BB_BREAKOUT, "SHORT", f"BB宽{width*100:.2f}%跌破下轨"
+            else:
+                return SCORE_BB_BREAKOUT // 2, "NEUTRAL", f"BB极度收窄{width*100:.2f}%蓄力"
+        return 0, "NEUTRAL", ""
+
+    def _check_funding_extreme(self, symbol, cg_feed) -> tuple:
+        """
+        资金费率 < -0.05% → 空头过热 → LONG +20
+        资金费率 > +0.15% → 多头过热 → SHORT +20
+        """
+        rate = cg_feed.get_funding_rate(symbol)
+        if rate is None:
+            return 0, "NEUTRAL", ""
+
+        if rate < FUNDING_EXTREME_LOW:
+            return SCORE_FUNDING_EXTREME, "LONG", f"资金费{rate*100:.4f}%空头过热→轧空"
+        elif rate > FUNDING_EXTREME_HIGH:
+            return SCORE_FUNDING_EXTREME, "SHORT", f"资金费{rate*100:.4f}%多头过热→做空"
+        return 0, "NEUTRAL", ""
+
+    def _check_announcement(self, symbol, feed) -> tuple:
+        """
+        检测币安官方公告：
+        新币上线/新合约上线 → +20分 → 强LONG信号
+        检测范围：过去7天内的公告
+        """
+        coin = symbol.replace("USDT","")
+        announced = feed.check_binance_announcement(coin)
+        if announced:
+            return SCORE_BINANCE_ANNOUNCE, "LONG", f"币安官方公告：{announced}"
+        return 0, "NEUTRAL", ""
+
+    def _check_liq_cluster(self, symbol, cg_feed) -> tuple:
+        """
+        距当前价格8%以内有强平集群 → +15分
+        上方集群 → 轧空 → LONG
+        下方集群 → 踩踏 → SHORT
+        """
+        price  = cg_feed.get_current_price(symbol)
+        liq_map = cg_feed.get_liquidation_map(symbol)
+        if not liq_map or not price:
+            return 0, "NEUTRAL", ""
+
+        range_pct = 0.08
+        upper_liq = sum(
+            x.get("amount_usd", 0) for x in liq_map.get("short_liq", [])
+            if price < x.get("price", 0) <= price * (1 + range_pct)
+        )
+        lower_liq = sum(
+            x.get("amount_usd", 0) for x in liq_map.get("long_liq", [])
+            if price * (1 - range_pct) <= x.get("price", 0) < price
+        )
+
+        if upper_liq > 5_000_000:
+            return SCORE_LIQ_CLUSTER, "LONG", f"上方${upper_liq/1e6:.1f}M空单集群"
+        elif lower_liq > 5_000_000:
+            return SCORE_LIQ_CLUSTER, "SHORT", f"下方${lower_liq/1e6:.1f}M多单集群"
+        return 0, "NEUTRAL", ""
+
+
+================================================================
+## layer3_coinglass.py（第三层：轧空加分，仅ALTCOIN）
+================================================================
+
+class CoinglassBooster:
+    """
+    仅对ALTCOIN轨道生效
+    轧空加分 + DUMP防御标记
+    """
+
+    def boost(self, symbol: str, score: int,
+              direction: str, cg_feed) -> dict:
+        """
+        返回：{
+          final_score: int,      # 加分后总分（上限115）
+          squeeze_bonus: int,    # 本次加了多少分
+          dump_defense: bool,    # 是否附加dump警告
+          squeeze_detail: str,   # 轧空描述
+        }
+        """
+        squeeze_bonus  = 0
+        dump_defense   = False
+        squeeze_detail = ""
+
+        # 轧空检测：价格上方3%内空单集群 > $20M
+        price    = cg_feed.get_current_price(symbol)
+        liq_map  = cg_feed.get_liquidation_map(symbol)
+        funding  = cg_feed.get_funding_rate(symbol)
+        oi_data  = cg_feed.get_oi_change(symbol)
+
+        if price and liq_map:
+            upper_short = sum(
+                x.get("amount_usd", 0) for x in liq_map.get("short_liq", [])
+                if price < x.get("price", 0) <= price * (1 + COINGLASS_SHORT_CLUSTER_RANGE)
+            )
+            if upper_short >= COINGLASS_SHORT_CLUSTER_MIN_USD:
+                squeeze_bonus  = COINGLASS_SHORT_SQUEEZE_SCORE
+                squeeze_detail = f"🚀 轧空预警：上方${upper_short/1e6:.1f}M空单待爆"
+
+        # DUMP防御检测：资金费高 + OI暴增
+        if (funding and funding > DUMP_DEFENSE_FUNDING_HIGH and
+                oi_data and oi_data.get("change_pct", 0) > DUMP_DEFENSE_OI_SURGE_PCT):
+            dump_defense = True
+
+        final_score = min(score + squeeze_bonus, TOTAL_MAX_SCORE)
+
+        return {
+            "final_score":   final_score,
+            "squeeze_bonus": squeeze_bonus,
+            "dump_defense":  dump_defense,
+            "squeeze_detail":squeeze_detail,
+        }
+
+
+================================================================
+## layer4_gate.py（第四层：摸顶/Gamma门控）
+================================================================
+
+class TopGate:
+    """
+    摸顶检测 + Gamma挤压检测
+    不直接丢弃信号，而是附加封禁标记
+    """
+
+    def check(self, symbol: str, direction: str,
+              binance_feed, cg_feed) -> dict:
+        """
+        返回：{
+          short_blocked: bool,
+          block_reason: str,
+          warning_label: str,
+        }
+        """
+        short_blocked = False
+        reasons       = []
+
+        price_change_24h = binance_feed.get_24h_price_change(symbol)
+        buy_ratio        = binance_feed.get_buy_ratio(symbol)
+        oi_data          = cg_feed.get_oi_change(symbol)
+        price_change_4h  = binance_feed.get_4h_price_change(symbol)
+
+        # 规则1：24H涨幅 > 80%（RAVE类暴涨）
+        if price_change_24h > RAVE_SURGE_THRESHOLD:
+            # 量价衰竭未确认
+            volume_ok  = binance_feed.check_volume_exhaustion(symbol)
+            price_ok   = binance_feed.check_price_stagnation(symbol)
+            if not (volume_ok and price_ok):
+                short_blocked = True
+                reasons.append(f"24H涨{price_change_24h*100:.0f}%，量价衰竭未确认")
+
+            # 大额买单占比 > 55%
+            if buy_ratio and buy_ratio > RAVE_BUY_RATIO:
+                short_blocked = True
+                reasons.append(f"大额买单占{buy_ratio*100:.0f}%，做空危险")
+
+        # 规则2：OI+价格双涨（Gamma挤压）
+        if (oi_data and oi_data.get("change_pct", 0) > 0.10 and
+                price_change_4h > 0.05):
+            short_blocked = True
+            reasons.append("OI+价格双涨，Gamma挤压中")
+
+        warning_label = " | ".join(reasons) if reasons else ""
+
+        return {
+            "short_blocked": short_blocked,
+            "block_reason":  warning_label,
+            "warning_label": f"⚠️ 空单封禁：{warning_label}" if short_blocked else "",
+        }
+
+
+================================================================
+## layer5_cryptoquant.py（第五层：CryptoQuant宏观门控）
+================================================================
+
+class CryptoQuantGate:
+    """
+    每30分钟刷新一次，结果缓存
+    控制MAJOR轨道的做空权限
+    激活长线买入奖励标记
+    """
+
+    def __init__(self):
+        self._cache = {}
+        self._last_refresh = None
+
+    def refresh(self, cq_feed):
+        """每30分钟调用一次，更新缓存"""
+        self._cache = {
+            "btc_netflow_status": cq_feed.get_btc_netflow_status(hours=CQ_NETFLOW_HOURS),
+            "ssr_percentile":     cq_feed.get_ssr_percentile(),
+            "refreshed_at":       datetime.now(),
+        }
+        self._last_refresh = datetime.now()
+
+    def check(self, track: str, direction: str) -> dict:
+        """
+        返回：{
+          blocked: bool,
+          block_reason: str,
+          long_bonus_active: bool,
+          long_bonus_label: str,
+        }
+        """
+        blocked            = False
+        block_reason       = ""
+        long_bonus_active  = False
+        long_bonus_label   = ""
+
+        netflow  = self._cache.get("btc_netflow_status", "unknown")
+        ssr_pct  = self._cache.get("ssr_percentile", 0.5)
+
+        # 规则1：BTC连续≥4H净流出 → MAJOR轨严禁空单
+        if track == "MAJOR" and direction == "SHORT":
+            if netflow == "outflow":
+                blocked      = True
+                block_reason = f"BTC持续净流出交易所≥{CQ_NETFLOW_HOURS}H，禁止MAJOR空单"
+
+        # 规则2：SSR历史20%分位以下 → 激活长线买入奖励
+        if ssr_pct <= CQ_SSR_LOW_PERCENTILE:
+            long_bonus_active = True
+            long_bonus_label  = f"💰 SSR低位({ssr_pct*100:.0f}%分位)，稳定币充裕，看多背景"
+
+        return {
+            "blocked":           blocked,
+            "block_reason":      block_reason,
+            "long_bonus_active": long_bonus_active,
+            "long_bonus_label":  long_bonus_label,
+        }
+
+
+================================================================
+## layer55_onchain.py（第5.5层：链上深度验证，新增）
+================================================================
+
+class OnChainValidator:
+    """
+    CryptoQuant链上深度验证
+    在CryptoQuant宏观门控之后、推送阈值之前运行
+    作用：为信号打上链上置信度标签，不直接封禁
+    但如果链上严重背离，降分10-20分
+    """
+
+    def validate(self, symbol: str, direction: str,
+                 score: int, cq_feed) -> dict:
+        """
+        返回：{
+          adjusted_score: int,    # 链上验证后的调整分数
+          onchain_label: str,     # 链上状态标签
+          confidence: HIGH/MED/LOW,
+          deduction: int,         # 扣了多少分
+          bonus: int,             # 加了多少分
+          details: list,
+        }
+        """
+        deduction = 0
+        bonus     = 0
+        details   = []
+        coin      = symbol.replace("USDT","")
+
+        # 1. 交易所净流量验证
+        netflow = cq_feed.get_exchange_netflow(coin, hours=1)
+        if netflow is not None:
+            if direction == "LONG" and netflow > ONCHAIN_EXCHANGE_INFLOW_WARN:
+                deduction += 15
+                details.append(f"⚠️ 交易所1H净流入{netflow:.0f}{coin}，抛压风险")
+            elif direction == "LONG" and netflow < -1000:
+                bonus += 8
+                details.append(f"✅ 交易所净流出{abs(netflow):.0f}{coin}，巨鲸囤币")
+            elif direction == "SHORT" and netflow > ONCHAIN_EXCHANGE_INFLOW_WARN:
+                bonus += 10
+                details.append(f"✅ 大量流入交易所，验证做空逻辑")
+
+        # 2. 巨鲸比例检测（Exchange Whale Ratio）
+        whale_ratio = cq_feed.get_exchange_whale_ratio(coin)
+        if whale_ratio is not None:
+            if whale_ratio > ONCHAIN_WHALE_RATIO_HIGH:
+                if direction == "LONG":
+                    deduction += 10
+                    details.append(f"⚠️ 巨鲸比例{whale_ratio:.2f}，大户主导流入，警惕砸盘")
+                else:
+                    bonus += 5
+                    details.append(f"✅ 巨鲸比例高，验证空头逻辑")
+
+        # 3. 矿工流向（仅BTC）
+        if coin == "BTC":
+            miner_flow = cq_feed.get_miner_to_exchange_flow(hours=4)
+            if miner_flow and miner_flow > ONCHAIN_MINER_FLOW_WARN:
+                if direction == "LONG":
+                    deduction += 8
+                    details.append(f"⚠️ 矿工4H向交易所转入{miner_flow:.0f}BTC，卖压存在")
+
+        # 4. 稳定币流入检测（买盘信号）
+        stablecoin_surge = cq_feed.get_stablecoin_inflow_change()
+        if stablecoin_surge and stablecoin_surge > ONCHAIN_STABLECOIN_SURGE_PCT:
+            if direction == "LONG":
+                bonus += 10
+                details.append(f"💰 稳定币流入增加{stablecoin_surge*100:.0f}%，买盘充裕")
+
+        # 5. SOPR验证（仅BTC/ETH）
+        if coin in ["BTC", "ETH"]:
+            sopr = cq_feed.get_sopr(coin)
+            if sopr:
+                if sopr < 1.0 and direction == "LONG":
+                    bonus += 7
+                    details.append(f"✅ SOPR={sopr:.3f}<1，链上亏损卖出接近尾声")
+                elif sopr > 1.05 and direction == "SHORT":
+                    bonus += 7
+                    details.append(f"✅ SOPR={sopr:.3f}>1，获利了结压力大")
+
+        # 计算调整后分数
+        adjusted = max(0, min(TOTAL_MAX_SCORE, score - deduction + bonus))
+
+        # 置信度评级
+        if deduction == 0 and bonus >= 10:
+            confidence    = "HIGH"
+            onchain_label = "🟢 链上验证：强支撑"
+        elif deduction <= 8:
+            confidence    = "MED"
+            onchain_label = "🟡 链上验证：中性"
+        else:
+            confidence    = "LOW"
+            onchain_label = f"🔴 链上验证：背离（-{deduction}分）"
+
+        return {
+            "adjusted_score": adjusted,
+            "onchain_label":  onchain_label,
+            "confidence":     confidence,
+            "deduction":      deduction,
+            "bonus":          bonus,
+            "details":        details,
+        }
+
+
+================================================================
+## cryptoquant_feed.py（CryptoQuant数据采集）
+================================================================
+
+"""
+CryptoQuant API数据采集
+Base URL: https://api.cryptoquant.com/v1
+认证：Bearer Token
+"""
+
+import requests, os, logging
+from datetime import datetime, timedelta
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+class CryptoQuantFeed:
+
+    BASE_URL = "https://api.cryptoquant.com/v1"
+
+    def __init__(self):
+        key = os.getenv("CRYPTOQUANT_API_KEY")
+        self.headers = {
+            "Authorization": f"Bearer {key}",
+            "Content-Type":  "application/json"
+        }
+
+    def _get(self, path: str, params: dict = None) -> Optional[dict]:
+        try:
+            r = requests.get(
+                f"{self.BASE_URL}{path}",
+                headers=self.headers,
+                params=params or {},
+                timeout=15
+            )
+            r.raise_for_status()
+            return r.json()
+        except Exception as e:
+            logger.error(f"CryptoQuant {path} 失败: {e}")
+            return None
+
+    def get_exchange_netflow(self, coin: str, hours: int = 1) -> Optional[float]:
+        """
+        交易所净流量（正=净流入=抛压，负=净流出=囤币）
+        端点：/btc/exchange-flows/netflow 或对应币种
+        """
+        coin_lower = coin.lower()
+        # CryptoQuant支持：btc/eth/usdt/usdc等主流
+        data = self._get(f"/{coin_lower}/exchange-flows/netflow", {
+            "window":  "hour",
+            "limit":   hours,
+            "exchange":"all"
+        })
+        if not data or "result" not in data:
+            return None
+
+        flows = data["result"].get("data", [])
+        if not flows:
+            return None
+
+        # 返回最近N小时净流量总和
+        return sum(f.get("value", 0) for f in flows[-hours:])
+
+    def get_btc_netflow_status(self, hours: int = 4) -> str:
+        """
+        判断BTC连续N小时净流向
+        返回："inflow" / "outflow" / "mixed"
+        """
+        data = self._get("/btc/exchange-flows/netflow", {
+            "window": "hour",
+            "limit":  hours,
+            "exchange": "all"
+        })
+        if not data:
+            return "unknown"
+
+        flows = data.get("result", {}).get("data", [])
+        if len(flows) < hours:
+            return "unknown"
+
+        recent = flows[-hours:]
+        outflow_count = sum(1 for f in recent if f.get("value", 0) < 0)
+
+        if outflow_count >= hours:
+            return "outflow"   # 连续全部净流出
+        elif outflow_count == 0:
+            return "inflow"    # 连续全部净流入
+        return "mixed"
+
+    def get_exchange_whale_ratio(self, coin: str) -> Optional[float]:
+        """
+        Exchange Whale Ratio：Top10大额流入/总流入
+        > 0.85 = 巨鲸主导，警惕砸盘
+        """
+        coin_lower = coin.lower()
+        data = self._get(f"/{coin_lower}/flow-indicator/exchange-whale-ratio", {
+            "window": "hour",
+            "limit":  1,
+        })
+        if not data:
+            return None
+        rows = data.get("result", {}).get("data", [])
+        return rows[-1].get("value") if rows else None
+
+    def get_miner_to_exchange_flow(self, hours: int = 4) -> Optional[float]:
+        """
+        矿工→交易所流量（BTC专用）
+        数值大 = 矿工即将卖出 = 看空信号
+        """
+        data = self._get("/btc/miner-flows/miner-to-exchange", {
+            "window": "hour",
+            "limit":  hours,
+        })
+        if not data:
+            return None
+        rows = data.get("result", {}).get("data", [])
+        return sum(r.get("value", 0) for r in rows[-hours:]) if rows else None
+
+    def get_stablecoin_inflow_change(self) -> Optional[float]:
+        """
+        稳定币（USDT/USDC）流入交易所变化率
+        正值且>10% = 买盘子弹充裕 = 看多背景
+        """
+        data = self._get("/usdt/exchange-flows/inflow", {
+            "window": "day",
+            "limit":  2,
+        })
+        if not data:
+            return None
+        rows = data.get("result", {}).get("data", [])
+        if len(rows) < 2:
+            return None
+
+        today     = rows[-1].get("value", 0)
+        yesterday = rows[-2].get("value", 1)
+        return (today - yesterday) / yesterday if yesterday > 0 else 0
+
+    def get_ssr_percentile(self) -> float:
+        """
+        Stablecoin Supply Ratio历史分位数
+        返回0-1，< 0.20 = 历史底部20% = 稳定币充裕
+        """
+        data = self._get("/usdt/market-indicator/ssr", {
+            "window": "day",
+            "limit":  365,  # 取一年数据算分位
+        })
+        if not data:
+            return 0.5
+
+        rows   = data.get("result", {}).get("data", [])
+        values = [r.get("value", 0) for r in rows if r.get("value")]
+        if not values:
+            return 0.5
+
+        current = values[-1]
+        below   = sum(1 for v in values if v <= current)
+        return below / len(values)
+
+    def get_sopr(self, coin: str) -> Optional[float]:
+        """
+        SOPR（Spent Output Profit Ratio）
+        < 1 = 大部分人亏损卖出（接近底部）
+        > 1 = 大部分人获利了结（注意回调）
+        """
+        coin_lower = coin.lower()
+        data = self._get(f"/{coin_lower}/market-indicator/sopr", {
+            "window": "hour",
+            "limit":  1,
+        })
+        if not data:
+            return None
+        rows = data.get("result", {}).get("data", [])
+        return rows[-1].get("value") if rows else None
+
+    def get_oi_change(self, coin: str) -> Optional[dict]:
+        """OI变化率（兼容layer4使用）"""
+        coin_lower = coin.lower()
+        data = self._get(f"/{coin_lower}/market-data/open-interest", {
+            "window": "hour",
+            "limit":  2,
+        })
+        if not data:
+            return None
+        rows = data.get("result", {}).get("data", [])
+        if len(rows) < 2:
+            return None
+        prev = rows[-2].get("value", 0)
+        curr = rows[-1].get("value", 0)
+        change_pct = (curr - prev) / prev if prev > 0 else 0
+        return {"current": curr, "change_pct": change_pct}
+
+
+================================================================
+## engine/signal_fusion.py（七层串联主引擎）
+================================================================
+
+class SignalFusion:
+    """
+    串联七层漏斗，输出最终信号或None
+    这是系统的核心决策路由器
+    """
+
+    def __init__(self):
+        # 初始化所有层
+        from funnel.layer2_scoring   import SignalScorer
+        from funnel.layer3_coinglass import CoinglassBooster
+        from funnel.layer4_gate      import TopGate
+        from funnel.layer5_cryptoquant import CryptoQuantGate
+        from funnel.layer55_onchain  import OnChainValidator
+        from engine.gemini_analyst   import GeminiAnalyst
+
+        self.scorer    = SignalScorer()
+        self.booster   = CoinglassBooster()
+        self.top_gate  = TopGate()
+        self.cq_gate   = CryptoQuantGate()
+        self.onchain   = OnChainValidator()
+        self.gemini    = GeminiAnalyst()
+
+    def process(self, symbol: str, track: str,
+                feeds: dict) -> Optional[dict]:
+        """
+        feeds = {
+          "binance":    BinanceFeed实例,
+          "coinglass":  CoinglassFeed实例,
+          "cryptoquant":CryptoQuantFeed实例,
+          "cryptopanic":CryptoPanicFeed实例,
+          "lunarcrush": LunarCrushFeed实例,
+        }
+        """
+
+        # ── 第七层：白名单前置检查 ────────────────────────────
+        if track not in VALID_TRACKS:
+            return None
+
+        # ── 第二层：五大信号打分 ──────────────────────────────
+        score_result = self.scorer.score(
+            symbol, track,
+            feeds["binance"], feeds["coinglass"]
+        )
+        score     = score_result["score"]
+        direction = score_result["direction"]
+
+        # ── 第三层：CoinGlass轧空加分（仅ALTCOIN）────────────
+        squeeze_detail = ""
+        dump_defense   = False
+        if track == "ALTCOIN":
+            boost = self.booster.boost(
+                symbol, score, direction, feeds["coinglass"]
+            )
+            score          = boost["final_score"]
+            squeeze_detail = boost["squeeze_detail"]
+            dump_defense   = boost["dump_defense"]
+
+        # ── 第四层：摸顶/Gamma门控 ───────────────────────────
+        gate_result  = self.top_gate.check(
+            symbol, direction,
+            feeds["binance"], feeds["coinglass"]
+        )
+        short_blocked = gate_result["short_blocked"]
+        # 注：封禁不丢弃，仅附标记，后续推送带警告
+
+        # ── 第五层：CryptoQuant宏观门控 ──────────────────────
+        cq_result = self.cq_gate.check(track, direction)
+        if cq_result["blocked"]:
+            # 严格封禁：直接丢弃
+            return None
+
+        # ── 第5.5层：链上深度验证 ────────────────────────────
+        onchain_result = self.onchain.validate(
+            symbol, direction, score, feeds["cryptoquant"]
+        )
+        score = onchain_result["adjusted_score"]   # 可能被加减分
+
+        # ── 第六层：推送阈值 ─────────────────────────────────
+        # 记录到数据库（无论是否推送，供进化引擎学习）
+        self._record_to_db(symbol, track, score, score_result)
+
+        if score < PUSH_THRESHOLD:
+            return None  # 不推送，仅记录
+
+        # 轧空后最低75分检查
+        if squeeze_detail and score < SQUEEZE_MIN_SCORE:
+            return None
+
+        # ── Gemini最终裁判（score≥75时才调用，节省API额度）──
+        gemini_result = None
+        if score >= 75:
+            gemini_result = self.gemini.judge_signal({
+                "symbol":    symbol,
+                "track":     track,
+                "direction": direction,
+                "score":     score,
+                "signals":   score_result["signals_triggered"],
+                "onchain":   onchain_result,
+                "cq_bonus":  cq_result.get("long_bonus_label",""),
+            })
+            if gemini_result and not gemini_result.get("approved"):
+                return None
+
+        # ── 组装最终信号 ─────────────────────────────────────
+        return self._build_signal(
+            symbol, track, direction, score,
+            score_result, squeeze_detail, dump_defense,
+            short_blocked, gate_result,
+            onchain_result, cq_result, gemini_result,
+            feeds
+        )
+
+    def _build_signal(self, symbol, track, direction, score,
+                      score_result, squeeze_detail, dump_defense,
+                      short_blocked, gate_result,
+                      onchain_result, cq_result, gemini_result,
+                      feeds) -> dict:
+        """组装推送用信号字典"""
+
+        price     = feeds["binance"].get_current_price(symbol)
+        atr       = feeds["binance"].get_atr(symbol)
+        entry     = price
+        stop_loss = price - atr * 1.5 if direction == "LONG" else price + atr * 1.5
+        tp1       = price + atr * RR_TP1 if direction == "LONG" else price - atr * RR_TP1
+        tp2       = price + atr * RR_TP2 if direction == "LONG" else price - atr * RR_TP2
+        tp3       = price + atr * RR_TP3 if direction == "LONG" else price - atr * RR_TP3
+
+        # 杠杆动态计算：波动越大杠杆越低
+        atr_pct   = atr / price if price > 0 else 0.02
+        leverage  = max(1, min(10, int(0.02 / atr_pct))) if track == "MAJOR" else (
+                    max(1, min(5, int(0.015 / atr_pct))) if track == "MACRO" else
+                    max(1, min(3, int(0.01 / atr_pct))))
+
+        return {
+            # 基础信息
+            "symbol":        symbol,
+            "track":         track,
+            "direction":     direction,
+            "score":         score,
+            # 价格点位
+            "entry":         entry,
+            "stop_loss":     stop_loss,
+            "tp1":           tp1,
+            "tp2":           tp2,
+            "tp3":           tp3,
+            "leverage":      leverage,
+            # 信号详情
+            "signals":       score_result["signals_triggered"],
+            "raw_scores":    score_result["raw_scores"],
+            # 特殊标记
+            "squeeze_detail":squeeze_detail,
+            "dump_defense":  dump_defense,
+            "short_blocked": short_blocked,
+            "warning":       gate_result.get("warning_label",""),
+            # 链上验证
+            "onchain_label": onchain_result["onchain_label"],
+            "onchain_conf":  onchain_result["confidence"],
+            "onchain_details":onchain_result["details"],
+            # 宏观背景
+            "cq_long_bonus": cq_result.get("long_bonus_label",""),
+            # Gemini分析
+            "gemini":        gemini_result,
+        }
+
+    def _record_to_db(self, symbol, track, score, score_result):
+        """所有信号无论是否推送都记录，供进化引擎学习"""
+        from output.database import db
+        db.insert_signal({
+            "symbol":    symbol,
+            "track":     track,
+            "score":     score,
+            "pushed":    score >= PUSH_THRESHOLD,
+            "raw_scores":score_result["raw_scores"],
+            "timestamp": datetime.now().isoformat(),
+            "status":    "pending",
+        })
+
+
+================================================================
+## engine/evolution.py（自我进化引擎，完整升级版）
+================================================================
+
+class EvolutionEngine:
+    """
+    每48小时运行一次
+    学习哪些信号组合真正带来盈利
+    自动调整config.py中的所有阈值参数
+    三轨独立进化，互不干扰
+    """
+
+    EVOLVABLE_PARAMS = {
+        # 第二层评分权重
+        "SCORE_VOLUME_SPIKE":     (10, 35),   # (最小值, 最大值)
+        "SCORE_BB_BREAKOUT":      (10, 30),
+        "SCORE_FUNDING_EXTREME":  (10, 30),
+        "SCORE_BINANCE_ANNOUNCE": (10, 30),
+        "SCORE_LIQ_CLUSTER":      (5,  25),
+        # 第二层触发阈值
+        "VOLUME_SPIKE_RATIO":     (3.0, 8.0),
+        "BB_WIDTH_THRESHOLD":     (0.015, 0.04),
+        "FUNDING_EXTREME_LOW":    (-0.001, -0.0003),
+        "FUNDING_EXTREME_HIGH":   (0.001, 0.003),
+        # 第三层
+        "COINGLASS_SHORT_SQUEEZE_SCORE":   (10, 25),
+        "COINGLASS_SHORT_CLUSTER_MIN_USD": (10e6, 50e6),
+        "COINGLASS_SHORT_CLUSTER_RANGE":   (0.02, 0.06),
+        # 第六层
+        "PUSH_THRESHOLD":         (50, 75),
+        "SQUEEZE_MIN_SCORE":      (65, 85),
+        # 第5.5层链上
+        "ONCHAIN_WHALE_RATIO_HIGH":     (0.75, 0.95),
+        "ONCHAIN_EXCHANGE_INFLOW_WARN": (2000, 10000),
+        "ONCHAIN_STABLECOIN_SURGE_PCT": (0.05, 0.20),
+    }
+
+    def run(self):
+        """主进化入口"""
+        logger.info("🧬 开始第N代进化...")
+        results = {}
+        for track in ["MAJOR", "MACRO", "ALTCOIN"]:
+            results[track] = self._evolve_track(track)
+
+        report = self._generate_report(results)
+        self._send_evolution_report(report)
+        logger.info("🧬 进化完成")
+
+    def _evolve_track(self, track: str) -> dict:
+        """
+        单轨进化流程：
+        1. 取过去已有结果的信号记录
+        2. 构建23维特征矩阵
+        3. RandomForest训练
+        4. 提取最优参数组合
+        5. 验证新参数不退步
+        6. 写入config.py
+        """
+        from output.database import db
+        from sklearn.ensemble import RandomForestClassifier
+        from sklearn.model_selection import cross_val_score
+        import numpy as np
+
+        signals = db.get_signals_with_results(
+            track=track,
+            min_samples=EVOLUTION_MIN_SAMPLES[track]
+        )
+        if not signals:
+            return {"status": "跳过", "reason": "样本不足"}
+
+        # 构建特征矩阵（23维）
+        X, y = self._build_feature_matrix(signals)
+
+        # 当前胜率
+        current_win_rate = y.mean()
+
+        # 训练随机森林
+        rf = RandomForestClassifier(
+            n_estimators=200,
+            max_depth=8,
+            min_samples_leaf=5,
+            random_state=42
+        )
+        cv_scores = cross_val_score(rf, X, y, cv=5, scoring="accuracy")
+        new_win_rate = cv_scores.mean()
+
+        # 只有新胜率 > 当前胜率才更新
+        if new_win_rate <= current_win_rate:
+            return {
+                "status":           "未更新",
+                "current_win_rate": f"{current_win_rate*100:.1f}%",
+                "new_win_rate":     f"{new_win_rate*100:.1f}%",
+                "reason":           "新参数未优于现有"
+            }
+
+        # 提取特征重要性，映射回参数调整
+        rf.fit(X, y)
+        importance = rf.feature_importances_
+        new_params  = self._map_importance_to_params(importance, track)
+
+        # 写入config.py
+        self._update_config(new_params)
+
+        return {
+            "status":           "已进化",
+            "current_win_rate": f"{current_win_rate*100:.1f}%",
+            "new_win_rate":     f"{new_win_rate*100:.1f}%",
+            "params_changed":   new_params,
+            "sample_count":     len(signals),
+        }
+
+    def _build_feature_matrix(self, signals):
+        """
+        23维特征：
+        技术面(8): vol_score,bb_score,funding_score,
+                   announce_score,liq_score,
+                   direction_int,timeframe_agree,atr_pct
+        衍生品(6): squeeze_bonus,dump_defense,
+                   oi_change,funding_rate,ls_ratio,liq_conf
+        链上(5):   netflow,whale_ratio,sopr,
+                   stablecoin_surge,miner_flow
+        情绪(4):   news_score,galaxy_score,alt_rank,social_spike
+        """
+        import numpy as np
+        import json
+
+        X, y = [], []
+        for sig in signals:
+            raw = json.loads(sig.get("raw_scores","{}"))
+            onchain = json.loads(sig.get("onchain_data","{}"))
+            sentiment = json.loads(sig.get("sentiment_data","{}"))
+
+            features = [
+                # 技术面
+                raw.get("volume",0),
+                raw.get("bb",0),
+                raw.get("funding",0),
+                raw.get("announce",0),
+                raw.get("liquidation",0),
+                1 if sig["direction"]=="LONG" else -1,
+                sig.get("timeframe_agree",0),
+                sig.get("atr_pct",0.02),
+                # 衍生品
+                sig.get("squeeze_bonus",0),
+                1 if sig.get("dump_defense") else 0,
+                onchain.get("oi_change",0),
+                onchain.get("funding_rate",0),
+                onchain.get("ls_ratio",1),
+                onchain.get("liq_conf",0),
+                # 链上
+                onchain.get("netflow",0),
+                onchain.get("whale_ratio",0.5),
+                onchain.get("sopr",1),
+                onchain.get("stablecoin_surge",0),
+                onchain.get("miner_flow",0),
+                # 情绪
+                sentiment.get("news_score",50),
+                sentiment.get("galaxy_score",50),
+                sentiment.get("alt_rank",500),
+                sentiment.get("social_spike",1),
+            ]
+            X.append(features)
+            # 标签：是否达到TP1 = win
+            y.append(1 if sig["status"]=="win" else 0)
+
+        return np.array(X), np.array(y)
+
+    def _update_config(self, new_params: dict):
+        """
+        直接修改config.py文件中对应参数值
+        使用正则替换，保证格式正确
+        """
+        import re
+
+        with open("config.py", "r") as f:
+            content = f.read()
+
+        for param, value in new_params.items():
+            # 格式化数值
+            if isinstance(value, float):
+                val_str = f"{value:.6f}".rstrip("0").rstrip(".")
+            else:
+                val_str = str(value)
+            # 替换对应行
+            pattern     = rf"^({param}\s*=\s*).*$"
+            replacement = rf"\g<1>{val_str}   # 进化引擎更新"
+            content     = re.sub(pattern, replacement,
+                                 content, flags=re.MULTILINE)
+
+        with open("config.py", "w") as f:
+            f.write(content)
+
+        logger.info(f"✅ config.py已更新 {len(new_params)} 个参数")
+
+    def check_signal_results(self):
+        """
+        每小时运行：检查24小时前的pending信号结果
+        达到TP1 → win
+        触及止损 → loss
+        超48小时未触发 → expired
+        """
+        from output.database import db
+        import ccxt
+
+        exchange = ccxt.binance()
+        pending  = db.get_pending_signals(older_than_hours=24)
+
+        for sig in pending:
+            try:
+                ticker = exchange.fetch_ticker(sig["symbol"])
+                high   = ticker["high"]
+                low    = ticker["low"]
+
+                if sig["direction"] == "LONG":
+                    if high >= sig["tp1"]:
+                        db.update_signal(sig["id"], "win")
+                    elif low <= sig["stop_loss"]:
+                        db.update_signal(sig["id"], "loss")
+                else:
+                    if low <= sig["tp1"]:
+                        db.update_signal(sig["id"], "win")
+                    elif high >= sig["stop_loss"]:
+                        db.update_signal(sig["id"], "loss")
+
+                # 超48小时标记过期
+                age_h = (datetime.now() -
+                         datetime.fromisoformat(sig["timestamp"])).total_seconds() / 3600
+                if age_h > 48 and db.get_signal_status(sig["id"]) == "pending":
+                    db.update_signal(sig["id"], "expired")
+
+            except Exception as e:
+                logger.error(f"检查信号结果失败 {sig['id']}: {e}")
+
+    def _generate_report(self, results: dict) -> str:
+        """生成进化报告文本"""
+        lines = ["🧬【系统进化报告】", "━"*25]
+        for track, res in results.items():
+            emoji = {"MAJOR":"🔵","MACRO":"🟡","ALTCOIN":"🔴"}[track]
+            lines.append(f"{emoji} {track}轨：{res.get('status','未知')}")
+            if res.get("current_win_rate"):
+                lines.append(
+                    f"   胜率：{res['current_win_rate']} → {res['new_win_rate']}"
+                )
+            if res.get("params_changed"):
+                for p, v in res["params_changed"].items():
+                    lines.append(f"   {p} → {v}")
+        lines += ["━"*25,
+                  f"📅 下次进化：{EVOLUTION_HOURS}小时后",
+                  f"🕐 {datetime.now().strftime('%Y-%m-%d %H:%M')}"]
+        return "\n".join(lines)
+
+
+================================================================
+## output/notifier.py（Telegram推送，完整格式）
+================================================================
+
+MAJOR_TEMPLATE = """
+🔵【主流币信号】
+━━━━━━━━━━━━━━━━━━━
+📌 {symbol} | {direction_cn} | 评分{score}分
+{signal_tags}
+━━━━━━━━━━━━━━━━━━━
+🎯 入场：${entry:,.2f}
+🛑 止损：${stop_loss:,.2f}
+💰 TP1：${tp1:,.2f} | TP2：${tp2:,.2f}
+💰 TP3：${tp3:,.2f}
+⚡ 杠杆：{leverage}x（ATR动态）
+━━━━━━━━━━━━━━━━━━━
+{onchain_label}
+{cq_bonus}
+{warning}
+━━━━━━━━━━━━━━━━━━━
+{gemini_section}
+⚠️ 严格止损，合约不抗单
+"""
+
+ALTCOIN_TEMPLATE = """
+🔴【山寨信号】⚡
+━━━━━━━━━━━━━━━━━━━
+📌 {symbol} | {direction_cn} | 评分{score}分
+{signal_tags}
+━━━━━━━━━━━━━━━━━━━
+{squeeze_detail}
+{dump_defense_warning}
+━━━━━━━━━━━━━━━━━━━
+🎯 入场：${entry:,.4f}
+🛑 失效：${stop_loss:,.4f}
+⚡ 杠杆：{leverage}x
+━━━━━━━━━━━━━━━━━━━
+{onchain_label}
+{onchain_details}
+━━━━━━━━━━━━━━━━━━━
+{gemini_section}
+⚠️ 山寨极高风险，仓位≤5%
+"""
+
+DAILY_REPORT_TEMPLATE = """
+📊【系统日报】{date}
+━━━━━━━━━━━━━━━━━━━
+🔵 主流轨：{major_win_rate}% 胜率 | {major_count}笔
+🟡 宏观轨：{macro_win_rate}% 胜率 | {macro_count}笔
+🔴 山寨轨：{alt_win_rate}% 胜率 | {alt_count}笔
+━━━━━━━━━━━━━━━━━━━
+🏆 昨日最佳：{best_signal}
+💀 止损：{loss_count}笔
+━━━━━━━━━━━━━━━━━━━
+🧬 系统第{evolution_gen}代 | 综合胜率{overall_win_rate}%
+━━━━━━━━━━━━━━━━━━━
+🤖 今日AI展望：
+{gemini_outlook}
+"""
+
+
+================================================================
+## Replit Secrets 完整配置
+================================================================
+
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_CHAT_ID_MAJOR=
+TELEGRAM_CHAT_ID_MACRO=
+TELEGRAM_CHAT_ID_ALTCOIN=
+TELEGRAM_CHAT_ID_REPORT=
+BINANCE_API_KEY=
+BINANCE_SECRET=
+COINGLASS_API_KEY=
+CRYPTOPANIC_API_KEY=
+LUNARCRUSH_API_KEY=
+CRYPTOQUANT_API_KEY=         ← 新增
+GEMINI_API_KEY=
+
+
+================================================================
+## 完成后执行
+================================================================
+
+1. pip install -r requirements.txt
+2. 验证七层漏斗：
+   python -c "from engine.signal_fusion import SignalFusion; print('漏斗OK')"
+3. 验证进化引擎：
+   python -c "from engine.evolution import EvolutionEngine; print('进化OK')"
+4. 验证链上层：
+   python -c "from feeds.cryptoquant_feed import CryptoQuantFeed; print('链上OK')"
+5. python main.py 完整启动
+6. 所有代码加中文注释
+7. 任何单层异常：记录错误，跳过该层使用默认值，不中断整体流程
+8. 数据库文件：signals.db，启动时自动建表
