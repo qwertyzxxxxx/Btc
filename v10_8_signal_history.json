@@ -1,0 +1,1413 @@
+[
+  {
+    "symbol": "NOMUSDT",
+    "track": "ALTCOIN",
+    "score": 55,
+    "price": 0.004103,
+    "pct24": -40.07,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=2.6x(正常)",
+      "bb": "BB宽=44.1% ↓突破",
+      "funding": "资金费率=-0.1433% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=8.7%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "FFUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.09572,
+    "pct24": 33.33,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.7x(正常)",
+      "bb": "BB宽=104.7% 正常",
+      "funding": "资金费率=-0.0660% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=143.0%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "DASHUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 43.75,
+    "pct24": 14.8,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.5x(正常)",
+      "bb": "BB宽=17.0% 正常",
+      "funding": "资金费率=-0.0514% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=9.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "BULLAUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.010564,
+    "pct24": -46.35,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.9x(正常)",
+      "bb": "BB宽=77.7% 正常",
+      "funding": "资金费率=-0.7175% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=77.0%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "SIRENUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.69899,
+    "pct24": 6.31,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.6x(正常)",
+      "bb": "BB宽=6.1% 正常",
+      "funding": "资金费率=-0.3701% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=8.7%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "XAUTUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4717.96,
+    "pct24": -0.39,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.5x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=-0.0005% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "XAGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 75.93,
+    "pct24": 0.14,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=1.9% 缩口",
+      "funding": "资金费率=0.0026% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "PAXGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4728.73,
+    "pct24": -0.36,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0038% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "XAUUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4747.61,
+    "pct24": -0.31,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "ALPACAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 1.19,
+    "pct24": 391.23,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "BNXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.0,
+    "pct24": 66.38,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "ALPHAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.02027,
+    "pct24": 36.41,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "BNBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 606.7,
+    "pct24": 0.8,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=1.2x(正常)",
+      "bb": "BB宽=2.0% 缩口",
+      "funding": "资金费率=0.0083% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "PORT3USDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.01182,
+    "pct24": -68.31,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "UXLINKUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0729,
+    "pct24": 6.89,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "VIDTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.00293,
+    "pct24": -42.44,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "SXPUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0656,
+    "pct24": -9.27,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "AGIXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.7009,
+    "pct24": 18.78,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "LPTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.179,
+    "pct24": 9.22,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=31.7% 正常",
+      "funding": "资金费率=-0.1071% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:58",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "ARBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.1208,
+    "pct24": 10.62,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=1.6x(正常)",
+      "bb": "BB宽=10.2% ↑突破",
+      "funding": "资金费率=0.0100% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 11:58",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "RAVEUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 1.93242,
+    "pct24": 89.83,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.4x(正常)",
+      "bb": "BB宽=61.8% 正常",
+      "funding": "资金费率=-0.0161% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=18.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:55",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "ARIAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.5497,
+    "pct24": 41.24,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.6x(正常)",
+      "bb": "BB宽=78.1% 正常",
+      "funding": "资金费率=0.0253% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=44.4%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:56",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "RIVERUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 9.081,
+    "pct24": -13.93,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.3x(正常)",
+      "bb": "BB宽=27.1% 正常",
+      "funding": "资金费率=0.0439% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=8.0%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "币安人生USDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.12335,
+    "pct24": 31.63,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=2.2x(正常)",
+      "bb": "BB宽=55.2% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=36.0%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "MAGMAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.22641,
+    "pct24": -2.68,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.3x(正常)",
+      "bb": "BB宽=19.6% 正常",
+      "funding": "资金费率=0.0298% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=18.1%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "LABUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.52712,
+    "pct24": 14.17,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.6x(正常)",
+      "bb": "BB宽=19.3% 正常",
+      "funding": "资金费率=0.0425% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=12.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:57",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "TRADOORUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 4.37,
+    "pct24": -1.44,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=13.1% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=8.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 11:58",
+    "recorded_at": "2026-04-11 11:58"
+  },
+  {
+    "symbol": "NOMUSDT",
+    "track": "ALTCOIN",
+    "score": 55,
+    "price": 0.004134,
+    "pct24": -39.13,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=49.1% ↓突破",
+      "funding": "资金费率=-0.1298% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=16.4%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "FFUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.09694,
+    "pct24": 35.03,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=101.5% 正常",
+      "funding": "资金费率=-0.0588% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=26.5%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "DASHUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 44.17,
+    "pct24": 16.61,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=14.3% 正常",
+      "funding": "资金费率=-0.0506% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=9.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "BULLAUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.010224,
+    "pct24": -50.73,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=70.0% 正常",
+      "funding": "资金费率=-1.0074% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=11.5%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "SIRENUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.69297,
+    "pct24": 5.51,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=6.1% 正常",
+      "funding": "资金费率=-0.3679% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=8.7%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "XAUTUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4717.96,
+    "pct24": -0.4,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=-0.0005% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "XAGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 75.94,
+    "pct24": 0.05,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=1.8% 缩口",
+      "funding": "资金费率=0.0027% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "PAXGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4728.73,
+    "pct24": -0.38,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0041% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "XAUUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4747.53,
+    "pct24": -0.34,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "ALPACAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 1.19,
+    "pct24": 391.23,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "BNXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.0,
+    "pct24": 66.38,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "XRPUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 1.3496,
+    "pct24": 0.6,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=2.4% 缩口",
+      "funding": "资金费率=0.0080% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "ALPHAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.02027,
+    "pct24": 36.41,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "BNBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 607.01,
+    "pct24": 0.87,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=1.9% 缩口",
+      "funding": "资金费率=0.0083% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "PORT3USDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.01182,
+    "pct24": -68.31,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "UXLINKUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0729,
+    "pct24": 6.89,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "VIDTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.00293,
+    "pct24": -42.44,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "SXPUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0656,
+    "pct24": -9.27,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "AGIXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.7009,
+    "pct24": 18.78,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "LPTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.179,
+    "pct24": 8.95,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=30.2% 正常",
+      "funding": "资金费率=-0.1025% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:03",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "ARBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.1211,
+    "pct24": 10.9,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=12.0% ↑突破",
+      "funding": "资金费率=0.0100% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:03",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "RAVEUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 1.9213,
+    "pct24": 89.96,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=61.1% 正常",
+      "funding": "资金费率=-0.0174% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=9.6%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:00",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "ARIAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.571,
+    "pct24": 46.37,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=75.5% 正常",
+      "funding": "资金费率=0.0274% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=16.4%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:01",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "RIVERUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 9.482,
+    "pct24": -9.99,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=23.5% 正常",
+      "funding": "资金费率=0.0448% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=9.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "币安人生USDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.12373,
+    "pct24": 32.15,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=54.8% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=18.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "MAGMAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.226,
+    "pct24": -1.57,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=19.8% 正常",
+      "funding": "资金费率=0.0292% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=19.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:02",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "LABUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.53044,
+    "pct24": 14.23,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=19.4% 正常",
+      "funding": "资金费率=0.0458% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=11.6%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:03",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "TRADOORUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 4.372,
+    "pct24": -1.2,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=12.6% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=8.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:03",
+    "recorded_at": "2026-04-11 12:03"
+  },
+  {
+    "symbol": "NOMUSDT",
+    "track": "ALTCOIN",
+    "score": 55,
+    "price": 0.004176,
+    "pct24": -38.76,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=49.1% ↓突破",
+      "funding": "资金费率=-0.1044% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=16.4%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "BULLAUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.010549,
+    "pct24": -50.12,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=70.0% 正常",
+      "funding": "资金费率=-1.4637% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=11.5%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "SIRENUSDT",
+    "track": "ALTCOIN",
+    "score": 35,
+    "price": 0.69187,
+    "pct24": 4.68,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=6.1% 正常",
+      "funding": "资金费率=-0.3650% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅=8.7%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "XAUTUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4718.41,
+    "pct24": -0.42,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=-0.0005% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "XAGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 75.93,
+    "pct24": -0.03,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=1.8% 缩口",
+      "funding": "资金费率=0.0028% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "PAXGUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4728.73,
+    "pct24": -0.42,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0044% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "XAUUSDT",
+    "track": "MACRO",
+    "score": 20,
+    "price": 4747.51,
+    "pct24": -0.38,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.8% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "ALPACAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 1.19,
+    "pct24": 391.23,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "BNXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.0,
+    "pct24": 66.38,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "XRPUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 1.3504,
+    "pct24": 0.68,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.2x(正常)",
+      "bb": "BB宽=2.4% 缩口",
+      "funding": "资金费率=0.0078% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "ALPHAUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.02027,
+    "pct24": 36.41,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "BNBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 607.69,
+    "pct24": 0.99,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=1.9% 缩口",
+      "funding": "资金费率=0.0082% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "PORT3USDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.01182,
+    "pct24": -68.31,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "UXLINKUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0729,
+    "pct24": 6.89,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "VIDTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.00293,
+    "pct24": -42.44,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "SXPUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.0656,
+    "pct24": -9.27,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "AGIXUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.7009,
+    "pct24": 18.78,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=0.0% 缩口",
+      "funding": "资金费率=0.0000% 正常",
+      "announce": "无公告",
+      "liq": ""
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "LPTUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 2.181,
+    "pct24": 9.21,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=30.2% 正常",
+      "funding": "资金费率=-0.0999% 极端空头(超卖)",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "ARBUSDT",
+    "track": "ALTCOIN",
+    "score": 20,
+    "price": 0.1221,
+    "pct24": 11.51,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.5x(正常)",
+      "bb": "BB宽=12.0% ↑突破",
+      "funding": "资金费率=0.0100% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅正常,无密集爆仓区"
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "RAVEUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 1.90662,
+    "pct24": 86.89,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=61.1% 正常",
+      "funding": "资金费率=-0.0184% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=9.6%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:05",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "FFUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.09657,
+    "pct24": 35.54,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=101.5% 正常",
+      "funding": "资金费率=-0.0499% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=26.5%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "ARIAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.5815,
+    "pct24": 45.99,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=75.5% 正常",
+      "funding": "资金费率=0.0321% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=16.4%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "DASHUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 43.81,
+    "pct24": 15.99,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=14.3% 正常",
+      "funding": "资金费率=-0.0499% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=9.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:06",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "RIVERUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 9.409,
+    "pct24": -10.84,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.4x(正常)",
+      "bb": "BB宽=23.5% 正常",
+      "funding": "资金费率=0.0449% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=9.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "币安人生USDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.13016,
+    "pct24": 43.81,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.6x(正常)",
+      "bb": "BB宽=54.8% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=18.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "MAGMAUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.23002,
+    "pct24": 2.0,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=19.8% 正常",
+      "funding": "资金费率=0.0303% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=19.9%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:07",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "LABUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 0.52101,
+    "pct24": 10.77,
+    "gamma_squeeze": true,
+    "signals": {
+      "vol": "量比=0.1x(正常)",
+      "bb": "BB宽=19.4% 正常",
+      "funding": "资金费率=0.0459% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=11.6%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  },
+  {
+    "symbol": "TRADOORUSDT",
+    "track": "ALTCOIN",
+    "score": 15,
+    "price": 4.388,
+    "pct24": -2.01,
+    "gamma_squeeze": false,
+    "signals": {
+      "vol": "量比=0.0x(正常)",
+      "bb": "BB宽=12.6% 正常",
+      "funding": "资金费率=0.0050% 正常",
+      "announce": "无公告",
+      "liq": "4H振幅=8.3%→爆仓密集区检测到"
+    },
+    "timestamp": "2026-04-11 12:08",
+    "recorded_at": "2026-04-11 12:08"
+  }
+]

@@ -1,0 +1,28 @@
+{
+  "weights": {
+    "MAJOR": {
+      "vol_anomaly": 0.25,
+      "bb_squeeze": 0.25,
+      "funding_rate": 0.2,
+      "announcement": 0.15,
+      "liq_cluster": 0.15
+    },
+    "MACRO": {
+      "vol_anomaly": 0.2,
+      "bb_squeeze": 0.2,
+      "funding_rate": 0.3,
+      "announcement": 0.1,
+      "liq_cluster": 0.2
+    },
+    "ALTCOIN": {
+      "vol_anomaly": 0.25,
+      "bb_squeeze": 0.2,
+      "funding_rate": 0.2,
+      "announcement": 0.2,
+      "liq_cluster": 0.15
+    }
+  },
+  "last_cycle_ts": 0,
+  "cycle_count": 0,
+  "evolution_log": []
+}
