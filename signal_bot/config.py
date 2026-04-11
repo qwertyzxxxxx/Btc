@@ -59,7 +59,7 @@ ONCHAIN_MINER_FLOW_WARN      = 1000   # 矿工→交易所>1000BTC警告
 # ── 第六层：推送阈值控制 ─────────────────────────────────────
 PUSH_THRESHOLD          = 75     # ≥75分推送，<75仅记录（降噪模式）
 SQUEEZE_MIN_SCORE       = 75     # 轧空触发后最低75分才推
-GEMINI_MIN_SCORE        = 85     # ≥85分才触发Gemini深度分析（省API额度）
+GEMINI_MIN_SCORE        = 75     # ≥75分才触发Gemini因果审计（V10.8.9降至推送门槛）
 
 # ── 第七层：频道白名单 ────────────────────────────────────────
 VALID_TRACKS = ["MAJOR", "MACRO", "ALTCOIN"]

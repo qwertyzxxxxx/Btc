@@ -1,8 +1,10 @@
 """
-V10.8.8 — 数据采集层：CoinGlass（爆仓热力图/OI/资金费率）
+V10.8.9 — 数据采集层：CoinGlass（爆仓热力图/OI/资金费率）
 Base URL: https://open-api-v4.coinglass.com
 认证：coinglassSecret header
 熔断器：连续3次失败 → 休眠10分钟 → 推送REPORT告警
+
+V10.8.9新增：get_liquidation_cluster_density() — 强平集群密度（ALTCOIN轨核心衍生品因子）
 """
 import os, sys, time, requests, logging
 from typing import Optional
@@ -12,7 +14,6 @@ logger = logging.getLogger(__name__)
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from signal_bot.config import API_MAX_FAIL_COUNT, API_SLEEP_SECONDS
 
-# 代理（复用相同格式）
 def _normalize_proxy(raw: str) -> str:
     raw = raw.strip()
     if not raw or raw.startswith("http"):
@@ -30,7 +31,7 @@ _PROXIES   = {"http": _PROXY_URL, "https": _PROXY_URL} if _PROXY_URL else {}
 class CoinglassFeed:
     """
     CoinGlass API v4 封装。
-    核心功能：爆仓热力图（轧空检测）、OI变化率、资金费率。
+    核心功能：爆仓热力图（轧空检测）、OI变化率、资金费率、强平集群密度。
     """
 
     BASE_URL = "https://open-api-v4.coinglass.com"
@@ -125,7 +126,69 @@ class CoinglassFeed:
             ),
         }
 
-    # ── OI 变化率（通过CoinGlass补充）──────────────────────────
+    # ── V10.8.9 强平集群密度（ALTCOIN衍生品核心因子）────────
+    def get_liquidation_cluster_density(self, symbol: str, price: float) -> float:
+        """
+        计算强平集群密度分（0-100），作为ALTCOIN轨衍生品40%权重的核心输入。
+
+        算法：
+          1. 扫描价格±5%区间内的全部强平级别
+          2. 统计簇总量（USD）及集中度（Top3强平价位占比）
+          3. 量级打分（0-60）+ 集中度打分（0-40）= 密度分（0-100）
+
+        高密度 = 多方向强平叠加 = 价格波动性高 = ALTCOIN机会
+        """
+        base = symbol.replace("USDT", "")
+        data = self._get("/api/futures/liquidation/heatmap", {
+            "symbol":    base,
+            "priceRange": 0.05,
+        })
+        if not data:
+            return 50.0
+
+        rows = data.get("data") or []
+        if not rows:
+            return 50.0
+
+        amounts = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            try:
+                row_price = float(r.get("price", 0))
+                amount    = float(r.get("amount", 0))
+                if price * 0.95 <= row_price <= price * 1.05 and amount > 0:
+                    amounts.append(amount)
+            except (ValueError, TypeError):
+                continue
+
+        if not amounts:
+            return 50.0
+
+        total_usd = sum(amounts)
+        amounts_sorted = sorted(amounts, reverse=True)
+        top3 = sum(amounts_sorted[:3])
+        concentration = top3 / total_usd if total_usd > 0 else 0
+
+        SCALE_10M  = 10_000_000
+        SCALE_100M = 100_000_000
+        if total_usd >= SCALE_100M:
+            volume_score = 60.0
+        elif total_usd >= SCALE_10M:
+            volume_score = 20.0 + (total_usd - SCALE_10M) / (SCALE_100M - SCALE_10M) * 40.0
+        else:
+            volume_score = total_usd / SCALE_10M * 20.0
+
+        concentration_score = min(40.0, concentration * 40.0)
+        density = volume_score + concentration_score
+
+        logger.debug(
+            f"[CoinglassFeed] {symbol} 强平密度={density:.1f} "
+            f"(总量=${total_usd/1e6:.1f}M 集中度={concentration:.2%})"
+        )
+        return round(min(100.0, density), 1)
+
+    # ── OI 变化率 ──────────────────────────────────────────────
     def get_oi_change(self, symbol: str) -> Optional[dict]:
         """OI变化率，用于layer3/layer4判断DUMP防御和Gamma挤压"""
         base = symbol.replace("USDT", "")

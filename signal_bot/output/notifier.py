@@ -193,6 +193,7 @@ def _format_major(sig: dict) -> str:
         "━━━━━━━━━━━━━━━━━━━",
         f"⏰ {sig.get('timestamp', bjt_str())} BJT",
         "⚠️ 严格止损，合约不抗单",
+        f"<i>[当前权重模型：{sig.get('weight_model','V10.8.9-Alpha')}]</i>",
     ]
     return "\n".join(lines)
 
@@ -241,6 +242,7 @@ def _format_altcoin(sig: dict) -> str:
         "━━━━━━━━━━━━━━━━━━━",
         f"⏰ {sig.get('timestamp', bjt_str())} BJT",
         "⚠️ 山寨极高风险，仓位≤5%，严格止损",
+        f"<i>[当前权重模型：{sig.get('weight_model','V10.8.9-Alpha')}]</i>",
     ]
     return "\n".join(lines)
 
