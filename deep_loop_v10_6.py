@@ -67,23 +67,19 @@ MIN_VOL_USD       = 3_000_000 # 跌幅榜最低日成交量（过滤僵尸币）
 BJT = timedelta(hours=8)
 
 # ══════════════════════════════════════════════════════════════
-# Telegram 推送
+# V10.8.2 静默模式：所有推送改为写入日志文件，不发 Telegram
 # ══════════════════════════════════════════════════════════════
+_V106_LOG = "logs/v10_6_archive.log"
+
 def send_telegram(text: str) -> bool:
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    for attempt in range(3):
-        try:
-            r = requests.post(url, data={
-                "chat_id" : TG_CHAT_ID,
-                "text"    : text,
-                "parse_mode": "HTML",
-            }, timeout=15, proxies=PROXIES)
-            if r.status_code == 200:
-                return True
-        except Exception as e:
-            print(f"  [TG] 第{attempt+1}次失败: {e}")
-        time.sleep(2)
-    return False
+    os.makedirs("logs", exist_ok=True)
+    try:
+        with open(_V106_LOG, "a", encoding="utf-8") as f:
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+            f.write(f"[{ts}][V10.6归档] {text[:300]}\n---\n")
+    except Exception:
+        pass
+    return True
 
 # ══════════════════════════════════════════════════════════════
 # 技术指标计算

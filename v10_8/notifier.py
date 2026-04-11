@@ -52,7 +52,7 @@ def format_signal_msg(signal: dict) -> str:
     gamma_line = "\n🛡 <b>Gamma挤压门控：严禁做空！</b>" if gamma else ""
 
     lines = [
-        f"{icon} <b>[{track}轨·爆发信号]</b>  Score={score}/100",
+        f"{icon} <b>[V10.8 主权版·{track}轨·爆发信号]</b>  Score={score}/100",
         f"⏰ {ts} 北京时间",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         f"🪙 <b>{sym}</b>  ${price:.6g}  {pct_arrow} {pct24:+.2f}%/24H",
@@ -96,7 +96,7 @@ def format_audit_report(
     alt_sigs    = [s for s in recent_signals if s.get("track") == "ALTCOIN"]
 
     lines = [
-        f"📊 <b>V10.8 三轨主权版 · 全量审计</b>",
+        f"📊 <b>[V10.8 主权版] 三轨全量审计报告</b>",
         f"⏰ {ts} 北京时间",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         "",
@@ -154,7 +154,11 @@ def format_audit_report(
     lines += ["", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━", "🧬 <b>进化记录（最近3次）</b>"]
     if evo:
         for e in evo[-3:]:
-            lines.append(f"  第{e.get('cycle','?')}轮 胜率={e.get('win_rate','?')}% | {e.get('diagnosis','')[:40]}")
+            status_tag = e.get("status", "")
+            lines.append(
+                f"  第{e.get('cycle','?')}轮 胜率={e.get('win_rate','?')}% | "
+                f"{e.get('diagnosis','')[:35]} | 推演状态：{status_tag}"
+            )
     else:
         lines.append("  • 暂无进化记录（需 48H 数据积累）")
 

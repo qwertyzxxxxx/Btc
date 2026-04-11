@@ -81,3 +81,10 @@
 2026-04-11 03:29 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
 2026-04-11 04:00 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
 2026-04-11 04:00 UTC | V5.0 Iron Law | PATROL_ERR | tuple indices must be integers or slices, not str
+2026-04-11 04:43 UTC | V5.0 Iron Law | STARTUP | 代理=79.249.154.131
+2026-04-11 04:43 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
+2026-04-11 05:50 UTC | V5.0 Iron Law | STARTUP | 代理=84.160.162.159
+2026-04-11 05:50 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
+2026-04-11 06:00 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
+2026-04-11 09:35 UTC | V5.0 Iron Law | STARTUP | 代理=178.1.242.45
+2026-04-11 09:35 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0

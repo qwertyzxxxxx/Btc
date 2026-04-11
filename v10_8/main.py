@@ -119,16 +119,9 @@ def _run_scan():
 # 进化检查
 # ══════════════════════════════════════════════════════════════
 def _maybe_evolve():
-    result = evolution.maybe_evolve()
-    if result and not result.get("skipped"):
-        cycle    = result.get("cycle", "?")
-        win_rate = result.get("win_rate", 0)
-        diag     = result.get("diagnosis", "")
-        send_telegram(
-            f"🧬 <b>[V10.8 进化完成] 第 {cycle} 轮</b>\n"
-            f"  胜率={win_rate*100:.1f}%\n"
-            f"  诊断: {diag}"
-        )
+    # 里程碑通知已在 evolution.run_evolution_cycle() 内部处理
+    # main 不重复发送，避免双推
+    evolution.maybe_evolve()
 
 # ══════════════════════════════════════════════════════════════
 # 审计报告定时检查

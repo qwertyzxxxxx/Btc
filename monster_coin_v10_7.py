@@ -73,21 +73,19 @@ INIT_WEIGHTS = {
 }
 
 # ══════════════════════════════════════════════════════════════
-# Telegram
+# V10.8.2 静默模式：所有推送改为写入日志文件，不发 Telegram
 # ══════════════════════════════════════════════════════════════
+_V107_LOG = "logs/v10_7_archive.log"
+
 def send_tg(text: str) -> bool:
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    for _ in range(3):
-        try:
-            r = requests.post(url, data={
-                "chat_id": TG_CHAT_ID, "text": text, "parse_mode": "HTML"
-            }, timeout=15, proxies=PROXIES)
-            if r.status_code == 200:
-                return True
-        except Exception as e:
-            print(f"  [TG] 失败: {e}")
-        time.sleep(2)
-    return False
+    os.makedirs("logs", exist_ok=True)
+    try:
+        with open(_V107_LOG, "a", encoding="utf-8") as f:
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+            f.write(f"[{ts}][V10.7归档] {text[:300]}\n---\n")
+    except Exception:
+        pass
+    return True
 
 # ══════════════════════════════════════════════════════════════
 # 技术指标
@@ -720,6 +718,15 @@ def scan_candidates(final_weights: dict, enable_gamma: bool,
 # 主流程
 # ══════════════════════════════════════════════════════════════
 def main():
+    # ── V10.8.2 单次执行守卫：若上次报告在 23H 内则退出，避免死循环 ──
+    import time as _time
+    _report_file = "monster_coin_report.json"
+    if os.path.exists(_report_file):
+        _age = _time.time() - os.path.getmtime(_report_file)
+        if _age < 23 * 3600:
+            print(f"  [V10.7] 报告新鲜（{_age/3600:.1f}H前生成），跳过本轮，安静退出。", flush=True)
+            sys.exit(0)
+
     now_bj = (datetime.now(timezone.utc) + BJT).strftime("%Y-%m-%d %H:%M")
     print(f"""
 ╔═══════════════════════════════════════════════════════════════╗
