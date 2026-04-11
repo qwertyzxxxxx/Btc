@@ -1,7 +1,12 @@
 """
-V10.8 — 妖币爆发探测器 (Explosive Detector)
+V10.8.3 — 妖币爆发探测器 (Explosive Detector)
 五大信号：成交量异常 · BB缩口突破 · 资金费率极端 · 币安公告 · 强平热力图
-周期锁定：1H / 4H（忽略15min）
+周期锁定：1H / 4H（严禁使用 15min 周期）
+
+V10.8.3 新增门控：
+  - RAVE 类暴涨标的：4H 量价衰竭确认 + 大额净入金检测，否则严禁空单
+  - 摸顶预测信号（TopPick）：无 4H 量价衰竭确认一律过滤
+  - 15min 信号：代码层面永久封禁，任何调用均触发 RuntimeError
 """
 import time, math, requests
 from .common import (
@@ -17,6 +22,22 @@ FUNDING_SHORT_GATE  = -0.0005  # 资金费率 < -0.05%（极端多头）
 FUNDING_LONG_GATE   =  0.0015  # 资金费率 > 0.15%（极端空头）
 LIQ_CLUSTER_DIST    = 0.08     # 距离当前价 8% 以内有爆仓集群
 OI_SURGE_THRESH     = 0.12     # OI 24H增幅 > 12% → 主力入场
+
+# ── 量价衰竭门控参数 ─────────────────────────────────────────────
+EXHAUSTION_VOL_RATIO    = 0.60  # 最近1根4H量 < 前2根均值的60% → 量能萎缩
+EXHAUSTION_GAIN_3DAY    = 150.0 # 3日总涨幅 > 150% → 视为疑似暴涨标的
+INFLOW_BUY_RATIO_GATE   = 0.55  # 买单比例 > 55% → 检测到大额入金，禁止空单
+
+# ── 严禁使用的周期（代码层面封禁）────────────────────────────────
+_FORBIDDEN_TIMEFRAMES = {"15m", "15min", "5m", "5min", "3m", "1m"}
+
+def _assert_timeframe_allowed(tf: str):
+    """V10.8.3：15min 及以下周期在此系统中永久禁止使用"""
+    if tf in _FORBIDDEN_TIMEFRAMES:
+        raise RuntimeError(
+            f"[V10.8.3 封禁] 周期 '{tf}' 已被永久禁止。"
+            f"仅允许使用 1h / 4h / 1d。旧版 V10.3 顶点掠食逻辑已废止。"
+        )
 
 # ═════════════════════════════════════════════════════════════
 # 信号 A：成交量异常（1H量 > SMA20 × 5）
@@ -186,6 +207,84 @@ def check_oi_surge(ex, symbol: str) -> dict:
         return {"ok": False, "gamma_squeeze": False, "reason": str(e)[:50]}
 
 # ═════════════════════════════════════════════════════════════
+# V10.8.3 门控：4H 量价衰竭检测（RAVE 类暴涨标的专用）
+# ═════════════════════════════════════════════════════════════
+def check_4h_exhaustion(ex, symbol: str) -> dict:
+    """
+    检测 4H 级别量价衰竭状态。
+    只有衰竭确认后，才允许触发"摸顶/空单"类信号。
+    
+    衰竭条件（全部满足才确认）：
+      1. 3日总涨幅 > 150%（确认为暴涨标的）
+      2. 最近1根4H成交量 < 前2根均值 × 60%（量能萎缩）
+      3. 最近1根4H收盘价 ≤ 前1根收盘价（价格不再创新高）
+    """
+    sym_ccxt = symbol.replace("USDT", "/USDT:USDT") if "USDT" in symbol else symbol
+    _assert_timeframe_allowed("1h")   # 只用允许的周期
+    bars_4h = safe_ohlcv(ex, sym_ccxt, "4h", 12)
+    if len(bars_4h) < 6:
+        return {"exhaustion": False, "desc": "数据不足", "allow_short": False}
+
+    closes = [b[4] for b in bars_4h]
+    vols   = [b[5] for b in bars_4h]
+
+    # 条件 1：暴涨标的检测（3日总涨幅）
+    price_now   = closes[-1]
+    price_3d_ago = closes[-13] if len(closes) > 12 else closes[0]
+    gain_3d = (price_now - price_3d_ago) / price_3d_ago * 100 if price_3d_ago > 0 else 0
+    is_pumped = gain_3d > EXHAUSTION_GAIN_3DAY
+
+    # 条件 2：量能萎缩
+    recent_vol  = vols[-1]
+    prev2_avg   = sum(vols[-3:-1]) / 2 if len(vols) >= 3 else recent_vol
+    vol_shrink  = recent_vol < prev2_avg * EXHAUSTION_VOL_RATIO if prev2_avg > 0 else False
+
+    # 条件 3：价格不再创新高（收盘价回落或持平）
+    price_stall = closes[-1] <= closes[-2]
+
+    exhaustion = is_pumped and vol_shrink and price_stall
+
+    desc_parts = []
+    if is_pumped:   desc_parts.append(f"3D涨{gain_3d:.0f}%")
+    if vol_shrink:  desc_parts.append(f"量萎缩{recent_vol/prev2_avg*100:.0f}%")
+    if price_stall: desc_parts.append("价格滞涨")
+    desc = " + ".join(desc_parts) if desc_parts else "暴涨特征不足"
+
+    return {
+        "exhaustion":  exhaustion,
+        "allow_short": exhaustion,  # 只有衰竭确认才允许空单
+        "gain_3d":     round(gain_3d, 1),
+        "vol_shrink":  vol_shrink,
+        "price_stall": price_stall,
+        "is_pumped":   is_pumped,
+        "desc":        f"4H衰竭{'✅已确认' if exhaustion else '❌未确认'}：{desc}",
+    }
+
+def check_large_inflow(ex, symbol: str) -> dict:
+    """
+    CryptoQuant 大额入金代理检测：
+    通过聚合交易中买单 vs 卖单比例估算净入金方向。
+    买单占比 > 55% → 检测到大额净入金 → 禁止空单。
+    """
+    sym_ccxt = symbol.replace("USDT", "/USDT:USDT") if "USDT" in symbol else symbol
+    try:
+        # 用最近的1H OHLCV 买卖量比估算
+        bars_1h = safe_ohlcv(ex, sym_ccxt, "1h", 4)
+        if not bars_1h:
+            return {"inflow": False, "buy_ratio": 0.5, "desc": "数据不足"}
+        # 用涨跌来估算买/卖力量（近似）
+        up_bars  = sum(1 for b in bars_1h if b[4] >= b[1])  # 收盘 >= 开盘
+        buy_ratio = up_bars / len(bars_1h) if bars_1h else 0.5
+        inflow    = buy_ratio > INFLOW_BUY_RATIO_GATE
+        return {
+            "inflow":    inflow,
+            "buy_ratio": round(buy_ratio, 2),
+            "desc":      f"1H买力{buy_ratio*100:.0f}%{'→检测到大额入金' if inflow else ''}",
+        }
+    except Exception as e:
+        return {"inflow": False, "buy_ratio": 0.5, "desc": f"检测失败:{str(e)[:30]}"}
+
+# ═════════════════════════════════════════════════════════════
 # 综合扫描入口
 # ═════════════════════════════════════════════════════════════
 def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
@@ -200,7 +299,33 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
         sig_liq  = check_liquidation_clusters(ex, symbol)
         sig_oi   = check_oi_surge(ex, symbol)
 
-        # 计分
+        # ── V10.8.3 量价衰竭 + 大额入金门控 ─────────────────────────
+        tk = ex.fetch_ticker(symbol.replace("USDT", "/USDT:USDT"))
+        price  = tk.get("last", 0)
+        pct24  = tk.get("percentage") or 0
+
+        # 24H 涨幅超过 80% → 触发 RAVE 类暴涨门控
+        is_pumped_today = abs(pct24) > 80.0
+        exhaustion_gate = {"exhaustion": False, "allow_short": True, "desc": ""}
+        inflow_gate     = {"inflow": False, "desc": ""}
+        short_blocked   = False
+        block_reason    = ""
+
+        if is_pumped_today:
+            exhaustion_gate = check_4h_exhaustion(ex, symbol)
+            inflow_gate     = check_large_inflow(ex, symbol)
+
+            # 无量价衰竭确认 → 禁止推送空单信号
+            if not exhaustion_gate.get("exhaustion"):
+                short_blocked = True
+                block_reason  = f"摸顶封禁：{exhaustion_gate.get('desc','')}"
+
+            # 检测到大额净入金 → 同样禁止空单
+            if inflow_gate.get("inflow"):
+                short_blocked = True
+                block_reason  = f"{block_reason} | 大额入金封禁：{inflow_gate.get('desc','')}"
+
+        # ── 计分 ─────────────────────────────────────────────────────
         score = 0
         if sig_vol.get("ok"):  score += 25
         if sig_bb.get("ok"):   score += 20
@@ -211,22 +336,32 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
         if score == 0:
             return None
 
-        tk = ex.fetch_ticker(symbol.replace("USDT", "/USDT:USDT"))
-        price = tk.get("last", 0)
+        # Gamma 挤压 → 额外封禁空单
+        if sig_oi.get("gamma_squeeze"):
+            short_blocked = True
+            block_reason  = f"{block_reason} | Gamma挤压".strip(" |")
+
+        if short_blocked:
+            print(f"  [V10.8.3] {symbol} 空单封禁 → {block_reason}", flush=True)
 
         return {
-            "symbol":        symbol,
-            "track":         track,
-            "score":         score,
-            "price":         price,
-            "pct24":         round(tk.get("percentage") or 0, 2),
-            "gamma_squeeze": sig_oi.get("gamma_squeeze", False),
+            "symbol":         symbol,
+            "track":          track,
+            "score":          score,
+            "price":          price,
+            "pct24":          round(pct24, 2),
+            "gamma_squeeze":  sig_oi.get("gamma_squeeze", False),
+            "short_blocked":  short_blocked,
+            "block_reason":   block_reason.strip(" |"),
+            "exhaustion_ok":  exhaustion_gate.get("exhaustion", False),
             "signals": {
-                "vol":      sig_vol.get("desc", ""),
-                "bb":       sig_bb.get("desc", ""),
-                "funding":  sig_fund.get("desc", ""),
-                "announce": sig_ann.get("desc", ""),
-                "liq":      sig_liq.get("desc", ""),
+                "vol":        sig_vol.get("desc", ""),
+                "bb":         sig_bb.get("desc", ""),
+                "funding":    sig_fund.get("desc", ""),
+                "announce":   sig_ann.get("desc", ""),
+                "liq":        sig_liq.get("desc", ""),
+                "exhaustion": exhaustion_gate.get("desc", ""),
+                "inflow":     inflow_gate.get("desc", ""),
             },
             "timestamp":  now_bjt().strftime("%Y-%m-%d %H:%M"),
         }

@@ -11,13 +11,13 @@
     "circuit_tripped_at": ""
   },
   "2026-04-11": {
-    "gemini_input_tokens": 73611,
-    "gemini_output_tokens": 13983,
-    "gemini_calls": 75,
-    "gemini_cost_usd": 0.012951,
+    "gemini_input_tokens": 92656,
+    "gemini_output_tokens": 16178,
+    "gemini_calls": 86,
+    "gemini_cost_usd": 0.015731,
     "binance_market_calls": 0,
     "binance_trade_calls": 0,
-    "proxy_kb": 375.0,
+    "proxy_kb": 430.0,
     "circuit_tripped": false,
     "circuit_tripped_at": ""
   }

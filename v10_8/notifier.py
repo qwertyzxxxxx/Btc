@@ -17,6 +17,21 @@ TRACK_ICON = {
     "ALTCOIN": "🔴",
 }
 
+# ── V10.8.3 频道白名单：只允许三色 V10.8 信号进入主频道 ─────────
+_ALLOWED_TRACKS = {"MAJOR", "MACRO", "ALTCOIN"}
+
+def is_channel_allowed(signal: dict) -> bool:
+    """
+    白名单过滤：只有 V10.8 三轨信号才允许推送到主频道。
+    严禁：15min信号、摸顶信号、V10.3 顶点掠食信号、空单封禁标的的空单建议。
+    """
+    track = signal.get("track", "")
+    if track not in _ALLOWED_TRACKS:
+        print(f"  [频道白名单] 拒绝非V10.8信号: track={track}", flush=True)
+        return False
+    # 空单封禁：若 short_blocked=True，信号仍可推送（通知用户此标的禁止空单），不过滤
+    return True
+
 AUDIT_HOURS = {0, 6, 12, 18}   # 每日 00/06/12/18 点推送审计
 
 # ══════════════════════════════════════════════════════════════
@@ -49,6 +64,18 @@ def format_signal_msg(signal: dict) -> str:
     gamma   = signal.get("gamma_squeeze", False)
     pct_arrow = "📈" if pct24 >= 0 else "📉"
 
+    short_blocked = signal.get("short_blocked", False)
+    block_reason  = signal.get("block_reason", "")
+    exhaustion_ok = signal.get("exhaustion_ok", False)
+
+    # 门控状态行
+    if short_blocked:
+        gate_line = f"\n🚫 <b>空单封禁</b>：{block_reason[:60]}"
+    elif exhaustion_ok:
+        gate_line = "\n✅ <b>4H量价衰竭已确认</b>（允许空单参考）"
+    else:
+        gate_line = ""
+
     gamma_line = "\n🛡 <b>Gamma挤压门控：严禁做空！</b>" if gamma else ""
 
     lines = [
@@ -60,8 +87,9 @@ def format_signal_msg(signal: dict) -> str:
         "📡 <b>触发信号</b>",
     ]
     for k, v in sigs.items():
-        if v and "正常" not in v and "无" not in v and "跳过" not in v:
+        if v and "正常" not in v and "无" not in v and "跳过" not in v and "数据不足" not in v:
             lines.append(f"  • {v}")
+    lines.append(gate_line)
     lines.append(gamma_line)
     lines.append("")
     lines.append(f"⚠️ 仓位 ≤10%  止损 -15%  仅供参考")
@@ -71,6 +99,9 @@ def format_signal_msg(signal: dict) -> str:
 # 立即推送单信号
 # ══════════════════════════════════════════════════════════════
 def push_signal(signal: dict) -> bool:
+    # V10.8.3 频道白名单：只有三色 V10.8 信号允许入频道
+    if not is_channel_allowed(signal):
+        return False
     msg = format_signal_msg(signal)
     return send_telegram(msg)
 

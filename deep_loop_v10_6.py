@@ -486,6 +486,15 @@ def scan_moonshot_candidates(
 # 主流程
 # ══════════════════════════════════════════════════════════════
 def main():
+    # ── V10.8.3 单次守卫：若报告在 23H 内则退出，避免无效重跑 ──────
+    import time as _t, sys as _sys
+    _rpt = "deep_loop_report.json"
+    if os.path.exists(_rpt):
+        _age = _t.time() - os.path.getmtime(_rpt)
+        if _age < 23 * 3600:
+            print(f"  [V10.6] 报告新鲜（{_age/3600:.1f}H前生成），跳过本轮，安静退出。", flush=True)
+            _sys.exit(0)
+
     now_bj = (datetime.now(timezone.utc) + BJT).strftime("%Y-%m-%d %H:%M")
     print(f"""
 ╔══════════════════════════════════════════════════════════╗

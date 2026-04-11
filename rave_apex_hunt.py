@@ -54,23 +54,23 @@ TRIGGER_LOW         = 20    # 逻辑彻底失效 → 立即弹窗
 WHALE_THRESHOLD     = 30_000   # 巨鲸阈值（RAVE流动性较低，降低门槛）
 LOOP_INTERVAL       = 300      # 5分钟轮询
 
-# ── Telegram ─────────────────────────────────────────────────────
+# ══════════════════════════════════════════════════════════════
+# V10.8.3 永久静默令：RAVE Apex Hunt V10.3 已被彻底废止
+# 所有 Telegram 推送重定向至归档日志，严禁发送到频道
+# ══════════════════════════════════════════════════════════════
+_RAVE_ARCHIVE_LOG = "logs/rave_apex_v103_archive.log"
+
 def send_telegram(text: str) -> bool:
-    url = f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage"
-    for _ in range(3):
-        try:
-            r = requests.post(url, data={
-                "chat_id": TG_CHAT_ID,
-                "text": text,
-                "parse_mode": "HTML",
-            }, timeout=12, proxies=PROXIES)
-            if r.status_code == 200:
-                print(f"  [TG] 推送成功")
-                return True
-        except Exception as e:
-            print(f"  [TG] 推送失败: {e}")
-        time.sleep(2)
-    return False
+    import os
+    os.makedirs("logs", exist_ok=True)
+    try:
+        with open(_RAVE_ARCHIVE_LOG, "a", encoding="utf-8") as f:
+            from datetime import datetime, timezone
+            ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+            f.write(f"[{ts}][V10.3已废止·归档] {text[:400]}\n---\n")
+    except Exception:
+        pass
+    return True  # 假装成功，避免调用方报错
 
 # ── Bollinger Bands 计算 ─────────────────────────────────────────
 def calc_bollinger(closes: list[float], period: int = 20, mult: float = 2.0) -> dict:
@@ -596,6 +596,12 @@ def run_rave_audit(exc_futures: ccxt.binance, exc_spot: ccxt.binance) -> None:
 
 # ── 初始化 Binance + 启动 ─────────────────────────────────────────
 def main():
+    # ── V10.8.3 立即退出守卫：V10.3 顶点掠食已永久停用 ────────────
+    import sys as _sys
+    print("  [V10.3 RAVE Apex Hunt] 已被 V10.8.3 永久废止，立即退出。", flush=True)
+    print("  主频道仅接受 [MAJOR]/[MACRO]/[ALTCOIN] V10.8 三色信号。", flush=True)
+    _sys.exit(0)
+    # ── 以下代码永不执行 ────────────────────────────────────────────
     print("  [RAVE 掠食] 初始化 Binance Futures + Spot...")
     exc_futures = ccxt.binance({
         "proxies": PROXIES,
