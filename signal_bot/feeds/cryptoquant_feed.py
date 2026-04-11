@@ -1,9 +1,9 @@
 """
-V10.8.8 — 数据采集层：CryptoQuant（链上数据）
+V10.9.0 — 数据采集层：CryptoQuant（链上数据）
 Base URL: https://api.cryptoquant.com/v1
-认证：Bearer Token
+认证：Authorization: Bearer {CRYPTOQUANT_KEY}
 缓存策略：CQ_CACHE_SECONDS（默认3600s = 1小时）本地缓存，避免频繁消耗API额度。
-熔断器：连续3次失败 → 休眠10分钟。
+熔断器：连续3次失败 → 静默休眠30分钟（严禁TG刷屏）。
 """
 import os, sys, time, requests, logging
 from typing import Optional
@@ -34,6 +34,8 @@ class CryptoQuantFeed:
     """
     CryptoQuant链上数据采集器（1小时本地缓存，节省API额度）。
     涵盖：交易所净流量/巨鲸比例/矿工流向/稳定币流入/SSR/SOPR
+    认证格式：Authorization: Bearer {CRYPTOQUANT_KEY}
+    熔断：静默30分钟，不向Telegram推送告警。
     """
 
     BASE_URL = "https://api.cryptoquant.com/v1"
@@ -43,8 +45,10 @@ class CryptoQuantFeed:
         self._headers = {
             "Authorization": f"Bearer {key}",
             "Content-Type":  "application/json",
+            "Accept":        "application/json",
         }
-        self._cache: dict = {}           # path → {"data": ..., "ts": float}
+        self._key: str      = key
+        self._cache: dict   = {}
         self._fail_count    = 0
         self._circuit_open  = False
         self._circuit_until = 0.0
@@ -60,15 +64,14 @@ class CryptoQuantFeed:
 
     def _on_fail(self, method: str):
         self._fail_count += 1
+        logger.debug(f"[CryptoQuantFeed] {method} 失败 ({self._fail_count}/{API_MAX_FAIL_COUNT})")
         if self._fail_count >= API_MAX_FAIL_COUNT:
             self._circuit_open  = True
             self._circuit_until = time.time() + API_SLEEP_SECONDS
-            logger.error(f"[CryptoQuantFeed] {method} 连续失败，熔断{API_SLEEP_SECONDS//60}分钟")
-            try:
-                from signal_bot.output.notifier import push_api_alert
-                push_api_alert("CryptoQuant", method)
-            except Exception:
-                pass
+            logger.warning(
+                f"[CryptoQuantFeed] 连续{API_MAX_FAIL_COUNT}次失败，"
+                f"静默熔断{API_SLEEP_SECONDS//60}分钟（不推送TG）"
+            )
 
     def _on_success(self):
         self._fail_count = 0
@@ -77,12 +80,14 @@ class CryptoQuantFeed:
         """带本地缓存的GET请求（默认缓存1小时）"""
         if self._circuit_check():
             return None
+        if not self._key:
+            return None
 
         cache_key = f"{path}?{sorted((params or {}).items())}"
         if use_cache and cache_key in self._cache:
             entry = self._cache[cache_key]
             if time.time() - entry["ts"] < CQ_CACHE_SECONDS:
-                return entry["data"]  # 直接返回缓存
+                return entry["data"]
 
         try:
             r = requests.get(
@@ -103,9 +108,8 @@ class CryptoQuantFeed:
             self._on_fail(path)
             return None
 
-    # ── 交易所净流量（正=净流入=抛压，负=净流出=囤币）──────────
+    # ── 交易所净流量 ──────────────────────────────────────────
     def get_exchange_netflow(self, coin: str = "btc", hours: int = 1) -> Optional[float]:
-        """返回过去N小时净流量总和（单位：枚）"""
         data = self._get(f"/{coin.lower()}/exchange-flows/netflow", {
             "window":   "hour",
             "limit":    hours,
@@ -114,15 +118,9 @@ class CryptoQuantFeed:
         if not data:
             return None
         flows = data.get("result", {}).get("data", [])
-        if not flows:
-            return None
-        return sum(float(f.get("value", 0)) for f in flows[-hours:])
+        return sum(float(f.get("value", 0)) for f in flows[-hours:]) if flows else None
 
     def get_btc_netflow_status(self, hours: int = None) -> str:
-        """
-        判断BTC连续N小时净流向。
-        返回："outflow" / "inflow" / "mixed" / "unknown"
-        """
         hours = hours or CQ_NETFLOW_HOURS
         data  = self._get("/btc/exchange-flows/netflow", {
             "window":   "hour",
@@ -134,7 +132,7 @@ class CryptoQuantFeed:
         flows = data.get("result", {}).get("data", [])
         if len(flows) < hours:
             return "unknown"
-        recent = flows[-hours:]
+        recent    = flows[-hours:]
         out_count = sum(1 for f in recent if float(f.get("value", 0)) < 0)
         if out_count >= hours:
             return "outflow"
@@ -142,9 +140,8 @@ class CryptoQuantFeed:
             return "inflow"
         return "mixed"
 
-    # ── 交易所巨鲸比例 ────────────────────────────────────────
+    # ── 巨鲸比例 ─────────────────────────────────────────────
     def get_exchange_whale_ratio(self, coin: str = "btc") -> Optional[float]:
-        """Top10大额流入占总流入比例；>0.85=巨鲸主导"""
         data = self._get(f"/{coin.lower()}/flow-indicator/exchange-whale-ratio", {
             "window": "hour",
             "limit":  1,
@@ -154,9 +151,8 @@ class CryptoQuantFeed:
         rows = data.get("result", {}).get("data", [])
         return float(rows[-1]["value"]) if rows else None
 
-    # ── 矿工→交易所流量（BTC专用）────────────────────────────
+    # ── 矿工→交易所流量 ───────────────────────────────────────
     def get_miner_to_exchange_flow(self, hours: int = 4) -> Optional[float]:
-        """矿工向交易所转账总量（单位：BTC）；大=即将卖出"""
         data = self._get("/btc/miner-flows/miner-to-exchange", {
             "window": "hour",
             "limit":  hours,
@@ -166,12 +162,8 @@ class CryptoQuantFeed:
         rows = data.get("result", {}).get("data", [])
         return sum(float(r.get("value", 0)) for r in rows[-hours:]) if rows else None
 
-    # ── 稳定币流入变化（USDT买盘弹药）───────────────────────
+    # ── 稳定币流入变化 ────────────────────────────────────────
     def get_stablecoin_inflow_change(self) -> Optional[float]:
-        """
-        USDT今日流入 vs 昨日流入变化率。
-        正值>10%=买盘充裕（看多信号）。
-        """
         data = self._get("/usdt/exchange-flows/inflow", {
             "window": "day",
             "limit":  2,
@@ -185,12 +177,8 @@ class CryptoQuantFeed:
         yesterday = float(rows[-2].get("value", 1))
         return (today - yesterday) / yesterday if yesterday > 0 else 0.0
 
-    # ── SSR 历史分位（稳定币供应比率）────────────────────────
+    # ── SSR 历史分位 ──────────────────────────────────────────
     def get_ssr_percentile(self) -> float:
-        """
-        取一年SSR历史数据算分位。
-        返回0~1；<0.20=历史低位=稳定币充裕=看多背景。
-        """
         data = self._get("/usdt/market-indicator/ssr", {
             "window": "day",
             "limit":  365,
@@ -205,12 +193,8 @@ class CryptoQuantFeed:
         below   = sum(1 for v in values if v <= current)
         return below / len(values)
 
-    # ── SOPR（已花费输出利润率）──────────────────────────────
+    # ── SOPR ─────────────────────────────────────────────────
     def get_sopr(self, coin: str = "btc") -> Optional[float]:
-        """
-        <1.0=大多数人亏损卖出（接近底部信号）
-        >1.05=大多数人获利了结（注意回调）
-        """
         data = self._get(f"/{coin.lower()}/market-indicator/sopr", {
             "window": "hour",
             "limit":  1,
@@ -222,5 +206,9 @@ class CryptoQuantFeed:
 
     # ── 健康探针 ──────────────────────────────────────────────
     def health_check(self) -> bool:
-        data = self._get("/btc/exchange-flows/netflow", {"window": "hour", "limit": 1}, use_cache=False)
+        data = self._get(
+            "/btc/exchange-flows/netflow",
+            {"window": "hour", "limit": 1},
+            use_cache=False,
+        )
         return data is not None

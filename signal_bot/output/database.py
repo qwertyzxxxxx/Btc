@@ -202,6 +202,16 @@ class SignalDatabase:
             logger.error(f"[DB] get_recent_signals 失败: {e}")
             return []
 
+    def get_total_signal_count(self) -> int:
+        """返回 signals 表总行数（进化引擎全局样本守门用）"""
+        try:
+            with self._get_conn() as conn:
+                row = conn.execute("SELECT COUNT(*) as cnt FROM signals").fetchone()
+                return int(row["cnt"]) if row else 0
+        except Exception as e:
+            logger.error(f"[DB] get_total_signal_count 失败: {e}")
+            return 0
+
 
 # 单例实例（全系统共享）
 db = SignalDatabase()
