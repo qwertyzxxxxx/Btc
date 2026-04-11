@@ -1,0 +1,58 @@
+{
+  "timestamp": "2026-04-11 11:55",
+  "fear_greed": {
+    "value": 15,
+    "label": "Extreme Fear",
+    "zone": "极度恐惧",
+    "ok": true
+  },
+  "btc_dom": {
+    "btc_dom": 57.26,
+    "total_mcap": 2551.0,
+    "ok": true,
+    "trend": "BTC主导强势(山寨承压)"
+  },
+  "gold": {
+    "symbol": "PAXG/USDT",
+    "price": 4730.3,
+    "pct24": -0.38,
+    "ok": true,
+    "trend": "黄金横盘"
+  },
+  "oil": {
+    "symbol": "OIL",
+    "price": 0,
+    "ok": false,
+    "trend": "无数据(跳过)"
+  },
+  "btc_trend": {
+    "price": 72868.0,
+    "ema21": 72130.0,
+    "ema84": 70588.0,
+    "trend": "多头排列(牛市)",
+    "bull": true,
+    "bear": false,
+    "ok": true
+  },
+  "stock_premium": [
+    {
+      "symbol": "QQQUSDT",
+      "desc": "QQQ ETF 代理",
+      "token_price": 610.87,
+      "real_price": 611.07,
+      "premium_pct": -0.03,
+      "alert": false,
+      "direction": "折价"
+    },
+    {
+      "symbol": "SNDKUSDT",
+      "desc": "SNDK 代理",
+      "token_price": 854.79,
+      "real_price": 851.77,
+      "premium_pct": 0.35,
+      "alert": false,
+      "direction": "溢价"
+    }
+  ],
+  "macro_bias": "🟡 震荡中性：精选高确信度信号"
+}

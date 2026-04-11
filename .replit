@@ -44,6 +44,10 @@ args = "Deep Loop V10.6"
 task = "workflow.run"
 args = "Monster Coin V10.7"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Sovereign Hunter V10.8"
+
 [[workflows.workflow]]
 name = "Intelligence Hunter V2"
 author = "agent"
@@ -118,6 +122,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "python3.11 monster_coin_v10_7.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "Sovereign Hunter V10.8"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python3.11 sovereign_v10_8.py"
 
 [workflows.workflow.metadata]
 outputType = "console"
