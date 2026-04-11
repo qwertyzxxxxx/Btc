@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-04-11 20:06",
+  "timestamp": "2026-04-11 20:12",
   "fear_greed": {
     "value": 15,
     "label": "Extreme Fear",
@@ -14,8 +14,8 @@
   },
   "gold": {
     "symbol": "PAXG/USDT",
-    "price": 4731.01,
-    "pct24": -0.38,
+    "price": 4731.05,
+    "pct24": -0.39,
     "ok": true,
     "trend": "黄金横盘"
   },
@@ -26,9 +26,9 @@
     "trend": "无数据(跳过)"
   },
   "btc_trend": {
-    "price": 72897.0,
-    "ema21": 72376.0,
-    "ema84": 70817.0,
+    "price": 72874.0,
+    "ema21": 72371.0,
+    "ema84": 70811.0,
     "trend": "多头排列(牛市)",
     "bull": true,
     "bear": false,
@@ -38,7 +38,7 @@
     {
       "symbol": "QQQUSDT",
       "desc": "QQQ ETF 代理",
-      "token_price": 611.48,
+      "token_price": 611.52,
       "real_price": 611.07,
       "premium_pct": 0.07,
       "alert": false,
@@ -47,9 +47,9 @@
     {
       "symbol": "SNDKUSDT",
       "desc": "SNDK 代理",
-      "token_price": 855.28,
+      "token_price": 854.96,
       "real_price": 851.77,
-      "premium_pct": 0.41,
+      "premium_pct": 0.37,
       "alert": false,
       "direction": "溢价"
     }
