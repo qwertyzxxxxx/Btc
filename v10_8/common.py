@@ -35,8 +35,10 @@ TG_CHAT_ID      = _require("TELEGRAM_CHAT_ID")
 GEMINI_KEY      = os.environ.get("GEMINI_API_KEY", "").strip()
 BN_KEY          = os.environ.get("BINANCE_KEY", "").strip()
 BN_SECRET       = os.environ.get("BINANCE_SECRET", "").strip()
-LUNAR_KEY       = os.environ.get("LUNAR_KEY", "").strip()
-CRYPTOPANIC_KEY = os.environ.get("CRYPTOPANIC_KEY", "").strip()
+LUNAR_KEY        = os.environ.get("LUNAR_KEY", "").strip()
+CRYPTOPANIC_KEY  = os.environ.get("CRYPTOPANIC_KEY", "").strip()
+COINGLASS_KEY    = os.environ.get("COINGLASS_KEY", "").strip()
+CRYPTOQUANT_KEY  = os.environ.get("CRYPTOQUANT_KEY", "").strip()
 
 # ══════════════════════════════════════════════════════════════
 # 代理规范化

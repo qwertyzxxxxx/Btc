@@ -1,13 +1,15 @@
 """
-V10.8 — 单频道通知器 (Notifier)
+V10.8.4 — 单频道通知器 (Notifier)
 🔵 MAJOR · 🟡 MACRO · 🔴 ALTCOIN
 定时全量审计：06:00 / 12:00 / 18:00 / 00:00 北京时间
+V10.8.4 新增：链上状态行 · 数据源状态面板
 """
 import time
 from datetime import datetime, timezone, timedelta
 from .common import send_telegram, now_bjt, load_json
 from .evolution import get_latest_log, get_weights
 from .analyzer import print_macro_state
+from .data_bus import check_api_health
 
 _BJT = timedelta(hours=8)
 
@@ -78,6 +80,27 @@ def format_signal_msg(signal: dict) -> str:
 
     gamma_line = "\n🛡 <b>Gamma挤压门控：严禁做空！</b>" if gamma else ""
 
+    # V10.8.4：链上状态行（优先使用信号携带的 onchain_status）
+    onchain_status = signal.get("onchain_status", "")
+    squeeze_alert  = signal.get("squeeze_alert", False)
+    dump_defense   = signal.get("dump_defense", False)
+
+    if squeeze_alert:
+        onchain_line = "\n🚀 <b>链上状态：轧空预警</b>（上方空单簇>$20M）"
+    elif dump_defense:
+        onchain_line = "\n🛑 <b>链上状态：DUMP防御</b>（资金费偏高+OI暴增）"
+    elif onchain_status and "待接入" not in onchain_status and "不可用" not in onchain_status:
+        # 截取鲸鱼信号关键词
+        if "鲸鱼加仓" in onchain_status:
+            tag = "鲸鱼加仓"
+        elif "散户踩踏" in onchain_status:
+            tag = "散户踩踏"
+        else:
+            tag = "数据平稳"
+        onchain_line = f"\n📊 <b>链上状态：{tag}</b>"
+    else:
+        onchain_line = ""
+
     lines = [
         f"{icon} <b>[V10.8 主权版·{track}轨·爆发信号]</b>  Score={score}/100",
         f"⏰ {ts} 北京时间",
@@ -89,6 +112,7 @@ def format_signal_msg(signal: dict) -> str:
     for k, v in sigs.items():
         if v and "正常" not in v and "无" not in v and "跳过" not in v and "数据不足" not in v:
             lines.append(f"  • {v}")
+    lines.append(onchain_line)
     lines.append(gate_line)
     lines.append(gamma_line)
     lines.append("")
@@ -113,6 +137,7 @@ def format_audit_report(
     positions: list[dict],
     macro_state: dict | None,
     pool_count: int = 0,
+    api_health: dict | None = None,
 ) -> str:
     ts  = now_bjt().strftime("%Y-%m-%d %H:%M")
     evo = get_latest_log()
@@ -120,14 +145,51 @@ def format_audit_report(
     btc = (macro_state or {}).get("btc_trend", {})
     dom = (macro_state or {}).get("btc_dom", {})
     bias = (macro_state or {}).get("macro_bias", "—")
+    onchain = (macro_state or {}).get("onchain", {})
 
     # 分轨统计
     major_sigs  = [s for s in recent_signals if s.get("track") == "MAJOR"]
     macro_sigs  = [s for s in recent_signals if s.get("track") == "MACRO"]
     alt_sigs    = [s for s in recent_signals if s.get("track") == "ALTCOIN"]
 
+    # V10.8.4 链上意图板块
+    whale_signal  = onchain.get("whale_signal", "—")
+    short_ban     = onchain.get("short_ban", False)
+    long_bonus    = onchain.get("long_bonus", False)
+    flow          = onchain.get("exchange_flow", {})
+    ssr           = onchain.get("ssr", {})
+
+    onchain_lines = [
+        "",
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "⛓ <b>链上意图（CryptoQuant）</b>",
+        f"  📊 链上状态：<b>{whale_signal}</b>",
+        f"  🔄 BTC交易所净流量：{flow.get('desc','—')[:50]}",
+        f"  📉 SSR：{ssr.get('desc','—')[:50]}",
+    ]
+    if short_ban:
+        onchain_lines.append("  ⛔ <b>MAJOR轨 BTC 空单守卫已激活</b>（持续净流出≥4H）")
+    if long_bonus:
+        onchain_lines.append("  💰 <b>SSR低位 长线买入奖励激活</b>")
+
+    # V10.8.4 数据源状态面板（每次报告都检测，非18H才检测）
+    health = api_health or {}
+    cg_status = health.get("coinglass", {})
+    cq_status = health.get("cryptoquant", {})
+    cg_icon   = "✅" if cg_status.get("ok") else "❌"
+    cq_icon   = "✅" if cq_status.get("ok") else "❌"
+
+    datasource_lines = [
+        "",
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "🔌 <b>[数据源状态]</b>",
+        f"  {cg_icon} CoinGlass（爆仓热力图）：{cg_status.get('msg', '密钥未配置')}",
+        f"  {cq_icon} CryptoQuant（链上意图）：{cq_status.get('msg', '密钥未配置')}",
+        f"  🕐 检测时间：{health.get('ts', ts)}",
+    ]
+
     lines = [
-        f"📊 <b>[V10.8 主权版] 三轨全量审计报告</b>",
+        f"📊 <b>[V10.8.4 主权版] 三轨全量审计报告</b>",
         f"⏰ {ts} 北京时间",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         "",
@@ -162,10 +224,18 @@ def format_audit_report(
     ]
     if alt_sigs:
         for s in alt_sigs[:5]:
-            gamma_tag = " 🛡Gamma" if s.get("gamma_squeeze") else ""
-            lines.append(f"  • {s['symbol']} Score={s['score']} ${s['price']:.6g}{gamma_tag}")
+            gamma_tag   = " 🛡Gamma" if s.get("gamma_squeeze") else ""
+            squeeze_tag = " 🚀轧空" if s.get("squeeze_alert") else ""
+            dump_tag    = " 🛑DUMP" if s.get("dump_defense") else ""
+            lines.append(
+                f"  • {s['symbol']} Score={s['score']} "
+                f"${s['price']:.6g}{gamma_tag}{squeeze_tag}{dump_tag}"
+            )
     else:
         lines.append("  • 本轮无触发信号")
+
+    # 链上意图板块（V10.8.4）
+    lines += onchain_lines
 
     # 持仓
     lines += ["", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━", "💼 <b>当前持仓</b>"]
@@ -203,14 +273,23 @@ def format_audit_report(
         "",
         "⚠️ 所有信号仅供参考，请严格执行止损",
     ]
+
+    # 数据源状态面板（V10.8.4，固定在报告末尾）
+    lines += datasource_lines
+
     return "\n".join(lines)
 
 # ══════════════════════════════════════════════════════════════
-# 定时推送检查
+# 定时推送检查（V10.8.4：自动检测 API 健康并写入报告）
 # ══════════════════════════════════════════════════════════════
 def maybe_push_audit(recent_signals, positions, macro_state, pool_count) -> bool:
     if _is_audit_time():
-        msg = format_audit_report(recent_signals, positions, macro_state, pool_count)
+        # V10.8.4：每次审计前实时探测数据链路
+        try:
+            health = check_api_health()
+        except Exception:
+            health = {}
+        msg = format_audit_report(recent_signals, positions, macro_state, pool_count, health)
         return send_telegram(msg)
     return False
 

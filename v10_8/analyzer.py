@@ -1,9 +1,11 @@
 """
-V10.8 — 宏观分析器 (Macro Analyzer)
+V10.8.4 — 宏观分析器 (Macro Analyzer)
 F&G 指数 · BTC.D · 黄金/原油 · 美股代币溢价套利检测
++ CryptoQuant 链上意图：交易所净流量 · 鲸鱼比例 · SSR
 """
 import requests, time
 from .common import init_futures, init_spot, safe_ohlcv, PROXIES, now_bjt, load_json, save_json
+from .data_bus import get_btc_exchange_flow, get_whale_ratio, get_ssr
 
 STATE_FILE = "v10_8_macro_state.json"
 
@@ -171,6 +173,38 @@ def get_btc_trend(futures_ex=None) -> dict:
         "ok":    True,
     }
 
+# ── V10.8.4 链上意图汇总（CryptoQuant 三合一）────────────────
+def get_btc_onchain_state() -> dict:
+    """
+    汇总 BTC 链上三大指标：
+      - exchange_flow:  交易所净流量（连续4H净流出 → 严禁空单）
+      - whale_ratio:    鲸鱼比例（信号：鲸鱼加仓/散户踩踏/数据平稳）
+      - ssr:            稳定币供应比率（历史低位 → 激活长线买入奖励）
+    """
+    flow    = get_btc_exchange_flow(hours=6)
+    whale   = get_whale_ratio()
+    ssr     = get_ssr()
+
+    # MAJOR 轨道：BTC连续净流出 → 严禁空单（即使价格阴跌）
+    short_ban = flow.get("outflow_guard", False)
+
+    # SSR 历史低位 → 长线买入奖励
+    long_bonus = ssr.get("long_bonus", False)
+
+    # 合并鲸鱼信号文字
+    whale_signal = whale.get("signal", "数据平稳")
+
+    return {
+        "exchange_flow":  flow,
+        "whale_ratio":    whale,
+        "ssr":            ssr,
+        "short_ban":      short_ban,        # MAJOR轨专用：净流出守卫
+        "long_bonus":     long_bonus,       # SSR历史低位奖励
+        "whale_signal":   whale_signal,     # 鲸鱼加仓/散户踩踏/数据平稳
+        "any_linked":     flow.get("linked") or whale.get("linked") or ssr.get("linked"),
+        "desc": f"鲸鱼={whale_signal} | {flow.get('desc','')} | {ssr.get('desc','')}",
+    }
+
 # ── 全量宏观状态汇总 ──────────────────────────────────────────
 def get_macro_state(futures_ex=None, spot_ex=None) -> dict:
     fex = futures_ex or init_futures()
@@ -182,20 +216,32 @@ def get_macro_state(futures_ex=None, spot_ex=None) -> dict:
     btct = get_btc_trend(fex)
     premium_list = check_stock_token_premium(fex)
 
+    # V10.8.4：链上意图（CryptoQuant）
+    print("  [链上] 获取 CryptoQuant 数据...", flush=True)
+    onchain = get_btc_onchain_state()
+    if onchain.get("short_ban"):
+        print(f"  ⛔ [链上守卫] BTC持续净流出，MAJOR轨严禁空单", flush=True)
+    if onchain.get("long_bonus"):
+        print(f"  💰 [SSR奖励] SSR历史低位，激活长线买入奖励", flush=True)
+    print(f"  [链上] {onchain.get('whale_signal','')} | {onchain.get('desc','')[:60]}", flush=True)
+
     state = {
-        "timestamp":   now_bjt().strftime("%Y-%m-%d %H:%M"),
-        "fear_greed":  fg,
-        "btc_dom":     dom,
-        "gold":        gold,
-        "oil":         oil,
-        "btc_trend":   btct,
+        "timestamp":     now_bjt().strftime("%Y-%m-%d %H:%M"),
+        "fear_greed":    fg,
+        "btc_dom":       dom,
+        "gold":          gold,
+        "oil":           oil,
+        "btc_trend":     btct,
         "stock_premium": premium_list,
+        "onchain":       onchain,         # V10.8.4 新增
     }
-    # 生成宏观建议
+    # 生成宏观建议（融合链上信号）
     if btct.get("bear") and fg.get("value", 50) < 30:
         state["macro_bias"] = "🔴 极度熊市：仅做超卖反弹，仓位≤5%"
     elif btct.get("bull") and fg.get("value", 50) > 60:
         state["macro_bias"] = "🟢 牛市进行：正常仓位，ALTCOIN优先"
+    elif onchain.get("long_bonus"):
+        state["macro_bias"] = "🟢 SSR低位 + 稳定币充裕：关注长线买入机会"
     else:
         state["macro_bias"] = "🟡 震荡中性：精选高确信度信号"
 

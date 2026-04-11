@@ -13,6 +13,7 @@ from .common import (
     init_futures, init_spot, safe_ohlcv, now_bjt, PROXIES,
     CRYPTOPANIC_KEY, BN_KEY, BN_SECRET
 )
+from .data_bus import get_liquidation_heatmap, check_dump_defense
 
 # ── 信号阈值常量 ────────────────────────────────────────────────
 VOL_ANOMALY_MULT    = 5.0      # 当前1H成交量 > 20周期均值 × 5
@@ -325,7 +326,7 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
                 short_blocked = True
                 block_reason  = f"{block_reason} | 大额入金封禁：{inflow_gate.get('desc','')}"
 
-        # ── 计分 ─────────────────────────────────────────────────────
+        # ── 计分（五大基础信号）──────────────────────────────────────
         score = 0
         if sig_vol.get("ok"):  score += 25
         if sig_bb.get("ok"):   score += 20
@@ -336,6 +337,24 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
         if score == 0:
             return None
 
+        # ── V10.8.4 CoinGlass 爆仓热力图（ALTCOIN 轨道专属）──────────
+        heatmap   = {"squeeze_alert": False, "short_cluster": 0, "linked": False, "desc": ""}
+        dump_def  = {"dump_defense": False, "desc": ""}
+
+        if track == "ALTCOIN" and price > 0:
+            heatmap  = get_liquidation_heatmap(symbol, price)
+            # 轧空预警：价格上方3%内空单簇 > $20M → +15分
+            if heatmap.get("squeeze_alert"):
+                score += 15
+                print(f"  [轧空+15] {symbol} {heatmap['desc']}", flush=True)
+
+            # DUMP防御：资金费率 + OI
+            funding_raw = float((sig_fund.get("rate") or 0))
+            oi_surge    = bool(sig_oi.get("ok"))
+            dump_def    = check_dump_defense(funding_raw, oi_surge)
+            if dump_def.get("dump_defense"):
+                print(f"  [DUMP防御] {symbol} {dump_def['desc']}", flush=True)
+
         # Gamma 挤压 → 额外封禁空单
         if sig_oi.get("gamma_squeeze"):
             short_blocked = True
@@ -343,6 +362,9 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
 
         if short_blocked:
             print(f"  [V10.8.3] {symbol} 空单封禁 → {block_reason}", flush=True)
+
+        # 鲸鱼状态（从宏观状态缓存读，避免重复API调用）
+        onchain_status = heatmap.get("desc", "数据平稳") if heatmap.get("linked") else "链上数据待接入"
 
         return {
             "symbol":         symbol,
@@ -354,6 +376,9 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
             "short_blocked":  short_blocked,
             "block_reason":   block_reason.strip(" |"),
             "exhaustion_ok":  exhaustion_gate.get("exhaustion", False),
+            "squeeze_alert":  heatmap.get("squeeze_alert", False),
+            "dump_defense":   dump_def.get("dump_defense", False),
+            "onchain_status": onchain_status,
             "signals": {
                 "vol":        sig_vol.get("desc", ""),
                 "bb":         sig_bb.get("desc", ""),
@@ -362,6 +387,8 @@ def scan_symbol(ex, symbol: str, track: str = "ALTCOIN") -> dict | None:
                 "liq":        sig_liq.get("desc", ""),
                 "exhaustion": exhaustion_gate.get("desc", ""),
                 "inflow":     inflow_gate.get("desc", ""),
+                "heatmap":    heatmap.get("desc", ""),
+                "dump_def":   dump_def.get("desc", ""),
             },
             "timestamp":  now_bjt().strftime("%Y-%m-%d %H:%M"),
         }
