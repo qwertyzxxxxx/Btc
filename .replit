@@ -40,6 +40,10 @@ args = "RAVE Apex Hunt"
 task = "workflow.run"
 args = "Deep Loop V10.6"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Monster Coin V10.7"
+
 [[workflows.workflow]]
 name = "Intelligence Hunter V2"
 author = "agent"
@@ -103,6 +107,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "python3.11 deep_loop_v10_6.py"
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "Monster Coin V10.7"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python3.11 monster_coin_v10_7.py"
 
 [workflows.workflow.metadata]
 outputType = "console"

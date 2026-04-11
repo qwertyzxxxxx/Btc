@@ -1,10 +1,10 @@
 {
-  "timestamp_bj": "2026-04-11 10:35",
+  "timestamp_bj": "2026-04-11 10:56",
   "correction_log": [
     {
       "round": 1,
-      "diagnosis": "市场普跌下，山寨币趋势跟踪信号普遍失效，导致大量交易出现较大回撤，未能捕捉到预期的5%涨幅。",
-      "comment": "降低EMA交叉和MACD信号权重，增加成交量和RAVE关联性权重，以更好地适应当前震荡偏弱的市场环境。RAVE的超跌反弹特性在普跌行情下可能更具参考价值。",
+      "diagnosis": "市场普遍下跌，RAVE 暴涨后回调，宏观谨慎，导致山寨币普跌，信号与实际脱钩，策略在熊市和超跌反弹失效。",
+      "comment": "降低 EMA 交叉和 MACD 信号的权重，增强 RAVE 联动性，以应对市场情绪变化；适当提升成交量信号，捕捉潜在反弹。",
       "old_w": {
         "ema_cross": 0.3,
         "macd_bull": 0.25,
@@ -14,54 +14,54 @@
       },
       "new_w": {
         "ema_cross": 0.25,
-        "macd_bull": 0.2,
-        "rsi_bounce": 0.15,
-        "vol_spike": 0.2,
-        "rave_corr": 0.2
+        "macd_bull": 0.15,
+        "rsi_bounce": 0.1,
+        "vol_spike": 0.15,
+        "rave_corr": 0.35
       },
-      "avg_hr": 13.0
+      "avg_hr": 12.7
     },
     {
       "round": 2,
-      "diagnosis": "市场普跌背景下，山寨币趋势跟踪信号普遍失效，未能有效捕捉超跌反弹或趋势延续，表现为高回撤和低命中率，说明信号对当前弱势市场适应性不足。",
-      "comment": "降低对EMA交叉和MACD信号的依赖，增加对成交量变化和RAVE相关性的关注，以适应当前市场对突发性上涨的反应。",
+      "diagnosis": "市场普跌背景下，多指标共振未能有效预测超跌反弹，尤其在信号分较低时，入场时机和趋势判断出现偏差，导致大量止损。",
+      "comment": "降低对 ema_cross 和 macd_bull 的权重，增加对 rave_corr 的关注。提高 rsi_bounce 权重，以捕捉更可靠的超跌反弹信号。",
       "old_w": {
         "ema_cross": 0.25,
-        "macd_bull": 0.2,
-        "rsi_bounce": 0.15,
-        "vol_spike": 0.2,
-        "rave_corr": 0.2
+        "macd_bull": 0.15,
+        "rsi_bounce": 0.1,
+        "vol_spike": 0.15,
+        "rave_corr": 0.35
       },
       "new_w": {
         "ema_cross": 0.2,
-        "macd_bull": 0.15,
-        "rsi_bounce": 0.1,
-        "vol_spike": 0.25,
-        "rave_corr": 0.3
+        "macd_bull": 0.1,
+        "rsi_bounce": 0.15,
+        "vol_spike": 0.1,
+        "rave_corr": 0.45
       },
-      "avg_hr": 13.1
+      "avg_hr": 21.5
     },
     {
       "round": 3,
       "diagnosis": "最终轮 — 无需再修正",
-      "avg_hr": 10.5,
+      "avg_hr": 25.0,
       "new_w": {
         "ema_cross": 0.2,
-        "macd_bull": 0.15,
-        "rsi_bounce": 0.1,
-        "vol_spike": 0.25,
-        "rave_corr": 0.3
+        "macd_bull": 0.1,
+        "rsi_bounce": 0.15,
+        "vol_spike": 0.1,
+        "rave_corr": 0.45
       }
     }
   ],
   "final_weights": {
     "ema_cross": 0.2,
-    "macd_bull": 0.15,
-    "rsi_bounce": 0.1,
-    "vol_spike": 0.25,
-    "rave_corr": 0.3
+    "macd_bull": 0.1,
+    "rsi_bounce": 0.15,
+    "vol_spike": 0.1,
+    "rave_corr": 0.45
   },
-  "final_avg_hit_rate": 10.5,
+  "final_avg_hit_rate": 25.0,
   "ok_coins": [],
   "moonshots": []
 }

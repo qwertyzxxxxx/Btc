@@ -1,0 +1,297 @@
+{
+  "timestamp_bj": "2026-04-11 11:14",
+  "mode_ok": false,
+  "final_win_rate": 0.6666666666666666,
+  "final_weights": {
+    "A_turnover": 0.1,
+    "B_ema_dev": 0.15,
+    "C_whale_ratio": 0.55,
+    "D_news": 0.2
+  },
+  "enable_gamma": true,
+  "monsters": [
+    {
+      "symbol": "SIRENUSDT",
+      "date": "2026-04-04",
+      "pct_gain": 268.6,
+      "open": 0.13694,
+      "close": 0.50477,
+      "launch_ts": 1775088000000,
+      "day_ts": 1775260800000
+    },
+    {
+      "symbol": "RAVEUSDT",
+      "date": "2026-04-09",
+      "pct_gain": 215.6,
+      "open": 0.31614,
+      "close": 0.99763,
+      "launch_ts": 1775520000000,
+      "day_ts": 1775692800000
+    },
+    {
+      "symbol": "SIRENUSDT",
+      "date": "2026-03-22",
+      "pct_gain": 145.0,
+      "open": 0.94337,
+      "close": 2.31119,
+      "launch_ts": 1773964800000,
+      "day_ts": 1774137600000
+    },
+    {
+      "symbol": "STOUSDT",
+      "date": "2026-04-01",
+      "pct_gain": 125.1,
+      "open": 0.19896,
+      "close": 0.44785,
+      "launch_ts": 1774828800000,
+      "day_ts": 1775001600000
+    },
+    {
+      "symbol": "SIRENUSDT",
+      "date": "2026-03-28",
+      "pct_gain": 106.9,
+      "open": 0.80721,
+      "close": 1.67013,
+      "launch_ts": 1774483200000,
+      "day_ts": 1774656000000
+    },
+    {
+      "symbol": "SIRENUSDT",
+      "date": "2026-03-25",
+      "pct_gain": 102.6,
+      "open": 1.01136,
+      "close": 2.04904,
+      "launch_ts": 1774224000000,
+      "day_ts": 1774396800000
+    }
+  ],
+  "correction_log": [
+    {
+      "round": 1,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例集中于 SIRENUSDT，可能是因该币种特有的“Gamma挤压”风险被低估，导致做空策略触发爆仓。",
+      "comment": "适当加强巨鲸比率因子（C），降低新闻因子（D）权重，并开启Gamma挤压保护，以应对特定风险。",
+      "old_weights": {
+        "A_turnover": 0.4,
+        "B_ema_dev": 0.3,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.1
+      },
+      "new_weights": {
+        "A_turnover": 0.4,
+        "B_ema_dev": 0.3,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.05
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 2,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例集中于 SIRENUSDT，可能因子 C（巨鲸比率）权重不足或因子 D（新闻）权重过高，未能有效识别 Gamma 挤压的风险。",
+      "comment": "增加新闻因子以捕捉催化剂，但核心在于提升对 Gamma 挤压的识别与应对能力，故优先考虑 D。",
+      "old_weights": {
+        "A_turnover": 0.4,
+        "B_ema_dev": 0.3,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.05
+      },
+      "new_weights": {
+        "A_turnover": 0.35,
+        "B_ema_dev": 0.3,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.1
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 3,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例均未识别Gamma挤压风险，导致空头被爆仓，影响了整体收益和策略有效性。",
+      "comment": "增加C因子和D因子权重，并启用Gamma挤压保护，以提高对巨鲸控盘和催化剂效应的敏感度，同时规避Gamma挤压风险。",
+      "old_weights": {
+        "A_turnover": 0.35,
+        "B_ema_dev": 0.3,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.1
+      },
+      "new_weights": {
+        "A_turnover": 0.3,
+        "B_ema_dev": 0.25,
+        "C_whale_ratio": 0.3,
+        "D_news": 0.15
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 4,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例均集中在 SIRENUSDT，分析可能忽略了该币种的特定风险或指标阈值不适用。",
+      "comment": "增加巨鲸比重，因为成功案例巨鲸贡献大，同时加强 Gamma 挤压保护以应对风险。",
+      "old_weights": {
+        "A_turnover": 0.3,
+        "B_ema_dev": 0.25,
+        "C_whale_ratio": 0.3,
+        "D_news": 0.15
+      },
+      "new_weights": {
+        "A_turnover": 0.3,
+        "B_ema_dev": 0.25,
+        "C_whale_ratio": 0.35,
+        "D_news": 0.1
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 5,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例均与Gamma挤压相关，但权重分配未充分考虑此风险。",
+      "comment": "增加巨鲸比率权重并强化Gamma挤压防护，以应对类似风险。",
+      "old_weights": {
+        "A_turnover": 0.3,
+        "B_ema_dev": 0.25,
+        "C_whale_ratio": 0.35,
+        "D_news": 0.1
+      },
+      "new_weights": {
+        "A_turnover": 0.2,
+        "B_ema_dev": 0.2,
+        "C_whale_ratio": 0.45,
+        "D_news": 0.15
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 6,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例均出现 Gamma 挤压，提示模型未充分考虑其对做空策略的负面影响。",
+      "comment": "增加 C 和 D 权重，同时加强 Gamma 挤压保护，以应对高波动和潜在的做空风险。",
+      "old_weights": {
+        "A_turnover": 0.2,
+        "B_ema_dev": 0.2,
+        "C_whale_ratio": 0.45,
+        "D_news": 0.15
+      },
+      "new_weights": {
+        "A_turnover": 0.15,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.5,
+        "D_news": 0.2
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 7,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败案例均因 C (巨鲸比率) 权重过高，忽略了 Gamma 挤压的极端爆发力。",
+      "comment": "降低巨鲸比重，增加 Gamma 挤压识别能力，并适度放宽其他指标以捕捉更广泛的爆发机会。",
+      "old_weights": {
+        "A_turnover": 0.15,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.5,
+        "D_news": 0.2
+      },
+      "new_weights": {
+        "A_turnover": 0.125,
+        "B_ema_dev": 0.125,
+        "C_whale_ratio": 0.5,
+        "D_news": 0.25
+      },
+      "enable_gamma": true
+    },
+    {
+      "round": 8,
+      "win_rate": 0.6666666666666666,
+      "status": "CORRECTING",
+      "diagnosis": "失败源于对\"Gamma挤压\"信号的忽略，导致未能及时规避做空风险。",
+      "comment": "增加巨鲸比率权重以捕捉控盘信号，并略微提高EMA偏离率和新闻因子，同时明确启用Gamma挤压保护。",
+      "old_weights": {
+        "A_turnover": 0.125,
+        "B_ema_dev": 0.125,
+        "C_whale_ratio": 0.5,
+        "D_news": 0.25
+      },
+      "new_weights": {
+        "A_turnover": 0.1,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.55,
+        "D_news": 0.2
+      },
+      "enable_gamma": true
+    }
+  ],
+  "candidates": [
+    {
+      "symbol": "HIPPOUSDT",
+      "score": 51.5,
+      "price": 0.000197,
+      "rsi": 13.9,
+      "bb_width": 0.0,
+      "ema_dev": 80.0,
+      "turnover": 20.0,
+      "whale": 50.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -36.06
+    },
+    {
+      "symbol": "RLSUSDT",
+      "score": 48.5,
+      "price": 0.00263,
+      "rsi": 34.0,
+      "bb_width": 0.0,
+      "ema_dev": 60.0,
+      "turnover": 20.0,
+      "whale": 50.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -14.198
+    },
+    {
+      "symbol": "MEMEFIUSDT",
+      "score": 45.5,
+      "price": 0.002201,
+      "rsi": 99.0,
+      "bb_width": 0.0,
+      "ema_dev": 40.0,
+      "turnover": 20.0,
+      "whale": 50.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -30.48
+    },
+    {
+      "symbol": "FTMUSDT",
+      "score": 45.5,
+      "price": 0.7702,
+      "rsi": 99.0,
+      "bb_width": 0.0,
+      "ema_dev": 40.0,
+      "turnover": 20.0,
+      "whale": 50.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -7.361
+    },
+    {
+      "symbol": "UNFIUSDT",
+      "score": 45.5,
+      "price": 1.73,
+      "rsi": 99.0,
+      "bb_width": 0.0,
+      "ema_dev": 40.0,
+      "turnover": 20.0,
+      "whale": 50.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -5.464
+    }
+  ]
+}
