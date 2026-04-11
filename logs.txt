@@ -100,3 +100,5 @@
 2026-04-11 12:12 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
 2026-04-11 13:00 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
 2026-04-11 13:00 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0
+2026-04-11 14:21 UTC | V5.0 Iron Law | STARTUP | 代理=92.208.117.112
+2026-04-11 14:21 UTC | V5.0 Iron Law | RUNNING | 24h胜率=0.0% 开仓=0

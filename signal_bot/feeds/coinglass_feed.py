@@ -1,10 +1,30 @@
 """
 V10.9.0 — 数据采集层：CoinGlass（爆仓热力图/OI/资金费率）
-Base URL: https://open-api.coinglass.com/public/v1
-认证：coinglassSecret header
-熔断器：连续3次失败 → 静默休眠30分钟（严禁TG刷屏）
+════════════════════════════════════════════════════════════════
+API Version : V4（官方升级，2025Q1）
+Base URL    : https://open-api-v4.coinglass.com
+Auth        : Header  CG-API-KEY: <KEY>
+Response    : {"code":"0","msg":"success","data":[...]}
 
-V10.8.9新增：get_liquidation_cluster_density() — 强平集群密度（ALTCOIN轨核心衍生品因子）
+端点对照表（V1 → V4）:
+  爆仓热力图  /public/v1/futures/liquidation
+          → /api/futures/liquidation/aggregated-map
+             params: symbol=BTCUSDT（全对名）
+             data.buy_map / data.sell_map → [{price, amount}, ...]
+
+  OI变化率   /public/v1/futures/openInterest
+          → /api/futures/open-interest/aggregated-history
+             params: symbol=BTC（基础币）, interval=1h, limit=2
+             data[{t,o,h,l,c}]
+
+  资金费率   /public/v1/futures/fundingRate
+          → /api/futures/funding-rate/exchange-list
+             params: symbol=BTC（基础币）
+             data[{exchange, fundingRate, ...}]
+
+熔断器：连续3次失败 → 静默休眠30分钟（严禁TG刷屏）
+V10.8.9新增：get_liquidation_cluster_density() — 强平集群密度
+════════════════════════════════════════════════════════════════
 """
 import os, sys, time, requests, logging
 from typing import Optional
@@ -13,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from signal_bot.config import API_MAX_FAIL_COUNT, API_SLEEP_SECONDS
+
 
 def _normalize_proxy(raw: str) -> str:
     raw = raw.strip()
@@ -24,31 +45,39 @@ def _normalize_proxy(raw: str) -> str:
         return f"http://{user}:{passwd}@{host}:{port}"
     return f"http://{raw}"
 
+
 _PROXY_URL = _normalize_proxy(os.environ.get("PROXY_URL", ""))
 _PROXIES   = {"http": _PROXY_URL, "https": _PROXY_URL} if _PROXY_URL else {}
 
 
+def _base_coin(symbol: str) -> str:
+    """BTCUSDT → BTC  （OI / 资金费率端点只接受基础币名）"""
+    return symbol.upper().replace("USDT", "").replace("USD", "")
+
+
 class CoinglassFeed:
     """
-    CoinGlass Public API v1 封装。
-    Base: https://open-api.coinglass.com/public/v1
+    CoinGlass API V4 封装。
+    Base: https://open-api-v4.coinglass.com/api
     核心功能：爆仓热力图（轧空检测）、OI变化率、资金费率、强平集群密度。
     熔断：静默30分钟，不向Telegram推送告警。
     """
 
-    BASE_URL = "https://open-api.coinglass.com"
-    API_PFX  = "/public/v1"
+    BASE_URL = "https://open-api-v4.coinglass.com"
+    API_PFX  = "/api"
 
     def __init__(self):
-        self._key      = os.environ.get("COINGLASS_KEY", "")
-        self._headers  = {
-            "coinglassSecret": self._key,
-            "Content-Type":    "application/json",
+        self._key     = os.environ.get("COINGLASS_KEY", "")
+        self._headers = {
+            "CG-API-KEY":   self._key,
+            "accept":       "application/json",
+            "Content-Type": "application/json",
         }
         self._fail_count    = 0
         self._circuit_open  = False
         self._circuit_until = 0.0
 
+    # ── 熔断器 ────────────────────────────────────────────────
     def _circuit_check(self) -> bool:
         if self._circuit_open:
             if time.time() < self._circuit_until:
@@ -76,6 +105,7 @@ class CoinglassFeed:
         if self._circuit_check():
             return None
         if not self._key:
+            logger.debug("[CoinglassFeed] COINGLASS_KEY 未配置，跳过")
             return None
         url = f"{self.BASE_URL}{self.API_PFX}{path}"
         try:
@@ -87,39 +117,45 @@ class CoinglassFeed:
                 timeout=15,
             )
             r.raise_for_status()
+            resp = r.json()
+            if str(resp.get("code", "")) != "0":
+                logger.warning(f"[CoinglassFeed] API非0响应 {path}: code={resp.get('code')} msg={resp.get('msg','')}")
+                self._on_fail(path)
+                return None
             self._on_success()
-            return r.json()
+            return resp
         except Exception as e:
-            logger.warning(f"[CoinglassFeed] {path}: {str(e)[:80]}")
+            logger.warning(f"[CoinglassFeed] {path}: {str(e)[:100]}")
             self._on_fail(path)
             return None
 
-    # ── 爆仓热力图 ────────────────────────────────────────────
+    # ── 爆仓热力图（轧空预警）────────────────────────────────
     def get_liquidation_heatmap(self, symbol: str, price: float) -> dict:
         """
         扫描价格上方3%区间的空单强平簇。
-        超过$20M触发轧空预警（squeeze_alert=True）。
-        返回：{squeeze_alert, short_cluster_usd, desc, linked}
+        超过 $20M 触发轧空预警（squeeze_alert=True）。
+        端点：/api/futures/liquidation/aggregated-map
+        sell_map = 空头爆仓位置（价格 > 当前价 → 上方空单待爆）
         """
         from signal_bot.config import (
             COINGLASS_SHORT_CLUSTER_MIN_USD,
             COINGLASS_SHORT_CLUSTER_RANGE,
         )
-        base = symbol.replace("USDT", "")
-        data = self._get("/futures/liquidation", {
-            "symbol":    base,
-            "priceRange": COINGLASS_SHORT_CLUSTER_RANGE,
+        resp = self._get("/futures/liquidation/aggregated-map", {
+            "symbol": symbol.upper(),
         })
-        if not data:
+        if not resp:
             return {"squeeze_alert": False, "short_cluster_usd": 0,
                     "desc": "CoinGlass不可用", "linked": False}
 
-        rows = data.get("data") or []
-        if isinstance(rows, dict):
-            rows = rows.get("list", [])
+        data     = resp.get("data") or {}
+        sell_map = data.get("sell_map") or []
+
+        upper_bound = price * (1 + COINGLASS_SHORT_CLUSTER_RANGE)
         short_cluster = sum(
-            float(r.get("amount", 0)) for r in rows
-            if isinstance(r, dict) and float(r.get("price", 0) or 0) > price
+            float(r.get("amount", 0))
+            for r in sell_map
+            if isinstance(r, dict) and price < float(r.get("price", 0) or 0) <= upper_bound
         )
         squeeze = short_cluster >= COINGLASS_SHORT_CLUSTER_MIN_USD
         return {
@@ -135,31 +171,29 @@ class CoinglassFeed:
     # ── V10.8.9 强平集群密度（ALTCOIN衍生品核心因子）────────
     def get_liquidation_cluster_density(self, symbol: str, price: float) -> float:
         """
-        计算强平集群密度分（0-100），作为ALTCOIN轨衍生品40%权重的核心输入。
-        扫描价格±5%区间内的全部强平级别。
+        计算强平集群密度分（0-100），ALTCOIN轨衍生品40%权重核心输入。
+        扫描价格 ±5% 区间内买/卖双向全部强平级别。
         """
-        base = symbol.replace("USDT", "")
-        data = self._get("/futures/liquidation", {
-            "symbol":    base,
-            "priceRange": 0.05,
+        resp = self._get("/futures/liquidation/aggregated-map", {
+            "symbol": symbol.upper(),
         })
-        if not data:
+        if not resp:
             return 50.0
 
-        rows = data.get("data") or []
-        if isinstance(rows, dict):
-            rows = rows.get("list", [])
-        if not rows:
-            return 50.0
+        data     = resp.get("data") or {}
+        buy_map  = data.get("buy_map")  or []
+        sell_map = data.get("sell_map") or []
+        all_rows = buy_map + sell_map
 
+        lo, hi = price * 0.95, price * 1.05
         amounts = []
-        for r in rows:
+        for r in all_rows:
             if not isinstance(r, dict):
                 continue
             try:
                 row_price = float(r.get("price", 0) or 0)
                 amount    = float(r.get("amount", 0) or 0)
-                if price * 0.95 <= row_price <= price * 1.05 and amount > 0:
+                if lo <= row_price <= hi and amount > 0:
                     amounts.append(amount)
             except (ValueError, TypeError):
                 continue
@@ -167,8 +201,8 @@ class CoinglassFeed:
         if not amounts:
             return 50.0
 
-        total_usd = sum(amounts)
-        top3 = sum(sorted(amounts, reverse=True)[:3])
+        total_usd    = sum(amounts)
+        top3         = sum(sorted(amounts, reverse=True)[:3])
         concentration = top3 / total_usd if total_usd > 0 else 0
 
         SCALE_10M  = 10_000_000
@@ -183,20 +217,22 @@ class CoinglassFeed:
         density = volume_score + min(40.0, concentration * 40.0)
         return round(min(100.0, density), 1)
 
-    # ── OI 变化率 ──────────────────────────────────────────────
+    # ── OI 变化率 ─────────────────────────────────────────────
     def get_oi_change(self, symbol: str) -> Optional[dict]:
-        """OI变化率，用于layer3/layer4判断DUMP防御和Gamma挤压"""
-        base = symbol.replace("USDT", "")
-        data = self._get("/futures/openInterest", {
+        """
+        OI变化率，用于layer3/layer4判断DUMP防御和Gamma挤压。
+        端点：/api/futures/open-interest/aggregated-history
+        symbol参数用基础币名（BTC, ETH…）；响应 data[{t,o,h,l,c}]
+        """
+        base = _base_coin(symbol)
+        resp = self._get("/futures/open-interest/aggregated-history", {
             "symbol":   base,
-            "interval": "h1",
+            "interval": "1h",
             "limit":    2,
         })
-        if not data:
+        if not resp:
             return None
-        rows = data.get("data") or []
-        if isinstance(rows, dict):
-            rows = rows.get("list", [])
+        rows = resp.get("data") or []
         if len(rows) < 2:
             return None
         try:
@@ -209,23 +245,35 @@ class CoinglassFeed:
 
     # ── 资金费率 ──────────────────────────────────────────────
     def get_funding_rate(self, symbol: str) -> Optional[float]:
-        base = symbol.replace("USDT", "")
-        data = self._get("/futures/fundingRate", {
+        """
+        端点：/api/futures/funding-rate/exchange-list
+        symbol参数用基础币名（BTC, ETH…）；
+        取所有交易所 fundingRate 的中位数（避免单所异常）。
+        """
+        base = _base_coin(symbol)
+        resp = self._get("/futures/funding-rate/exchange-list", {
             "symbol": base,
         })
-        if not data:
+        if not resp:
             return None
-        rows = data.get("data") or []
-        if isinstance(rows, dict):
-            rows = [rows]
+        rows = resp.get("data") or []
         if not rows:
             return None
-        try:
-            return float(rows[0].get("fundingRate") or 0)
-        except Exception:
+        rates = []
+        for row in rows:
+            try:
+                fr = row.get("fundingRate")
+                if fr is not None:
+                    rates.append(float(fr))
+            except (TypeError, ValueError):
+                continue
+        if not rates:
             return None
+        rates.sort()
+        mid = len(rates) // 2
+        return rates[mid] if len(rates) % 2 == 1 else (rates[mid-1] + rates[mid]) / 2
 
     # ── 健康探针 ──────────────────────────────────────────────
     def health_check(self) -> bool:
-        data = self._get("/futures/fundingRate", {"symbol": "BTC"})
-        return data is not None
+        resp = self._get("/futures/funding-rate/exchange-list", {"symbol": "BTC"})
+        return resp is not None
