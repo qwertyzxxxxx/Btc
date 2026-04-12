@@ -212,6 +212,44 @@ class SignalDatabase:
             logger.error(f"[DB] get_total_signal_count 失败: {e}")
             return 0
 
+    def migrate_historical_to_expired(self) -> int:
+        """
+        V10.9.6 一次性迁移：
+        将所有 status='historical_training' 的记录改为 'expired'，
+        使进化引擎的 get_signals_with_results() 能够读取到这批历史样本。
+
+        安全：仅更新 historical_training 状态，不影响 pending/win/loss/expired。
+        返回：受影响行数。
+        """
+        try:
+            with self._get_conn() as conn:
+                cursor = conn.execute(
+                    "UPDATE signals SET status='expired' WHERE status='historical_training'"
+                )
+                affected = cursor.rowcount
+                if affected > 0:
+                    logger.info(
+                        f"[DB] 迁移完成：{affected} 条 historical_training → expired，"
+                        f"进化引擎训练数据已解锁"
+                    )
+                return affected
+        except Exception as e:
+            logger.error(f"[DB] migrate_historical_to_expired 失败: {e}")
+            return 0
+
+    def get_sample_counts_by_track(self) -> dict:
+        """返回各轨道可用于训练的样本数（status IN win/loss/expired）"""
+        try:
+            with self._get_conn() as conn:
+                rows = conn.execute(
+                    "SELECT track, COUNT(*) as n FROM signals "
+                    "WHERE status IN ('win','loss','expired') GROUP BY track"
+                ).fetchall()
+                return {r["track"]: r["n"] for r in rows}
+        except Exception as e:
+            logger.error(f"[DB] get_sample_counts_by_track 失败: {e}")
+            return {}
+
 
 # 单例实例（全系统共享）
 db = SignalDatabase()

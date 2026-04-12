@@ -274,11 +274,29 @@ class SignalFusion:
             onchain_result["onchain_label"] = "⚪ 链上：ALTCOIN轨链上归零"
 
         # ── 数据库记录（无论是否推送，供进化引擎学习）──────
+        # V10.9.6：提前计算 price/tp1/sl 存入DB，使结算引擎可正确判定 win/loss
+        _entry, _sl, _tp1 = 0.0, 0.0, 0.0
+        try:
+            from signal_bot.config import ATR_STOP_MULT, RR_TP1
+            _price = feeds["binance"].get_current_price(symbol)
+            _atr   = feeds["binance"].get_atr(symbol)
+            _atr_s = _atr if _atr > 0 else _price * 0.01
+            _entry = _price
+            if direction == "LONG":
+                _sl  = _price - _atr_s * ATR_STOP_MULT
+                _tp1 = _price + _atr_s * RR_TP1
+            else:
+                _sl  = _price + _atr_s * ATR_STOP_MULT
+                _tp1 = _price - _atr_s * RR_TP1
+        except Exception:
+            pass
+
         try:
             self._record_to_db(
                 symbol, track, direction, score,
                 score_result, onchain_result,
                 squeeze_alert, dump_defense,
+                entry=_entry, stop_loss=_sl, tp1=_tp1,
             )
         except Exception as e:
             logger.debug(f"[Fusion-DB] {symbol} 记录失败: {e}")
@@ -398,8 +416,12 @@ class SignalFusion:
 
     def _record_to_db(self, symbol, track, direction, score,
                       score_result, onchain_result,
-                      squeeze_alert, dump_defense):
-        """所有信号记录到SQLite（无论是否推送），供进化引擎学习"""
+                      squeeze_alert, dump_defense,
+                      entry=0.0, stop_loss=0.0, tp1=0.0):
+        """
+        所有信号记录到SQLite（无论是否推送），供进化引擎学习。
+        V10.9.6：新增 entry/stop_loss/tp1 参数，使结算引擎可正确判定 win/loss。
+        """
         from signal_bot.output.database import db
         import json
         from signal_bot.config import PUSH_THRESHOLD
@@ -417,5 +439,8 @@ class SignalFusion:
             }),
             "squeeze_alert": 1 if squeeze_alert else 0,
             "dump_defense":  1 if dump_defense else 0,
+            "entry":         entry,
+            "stop_loss":     stop_loss,
+            "tp1":           tp1,
             "status":        "pending",
         })

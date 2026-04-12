@@ -1,13 +1,18 @@
 """
-V10.9.0 — 核心引擎：自我进化引擎（48H定时，完全从主循环分离）
+V10.9.6 — 核心引擎：自我进化引擎（48H定时，完全从主循环分离）
 ════════════════════════════════════════════════════════════════
-• maybe_evolve() 仅在主循环每小时调用一次（非每5min扫描调用）
+• every_hour_tick() 仅在主循环每小时调用一次（非每5min扫描调用）
 • 全局样本数 < 50 笔时 run() 直接 return，不生成报告，不推TG
 • 三轨独立进化（MAJOR/MACRO/ALTCOIN），互不干扰
 • 新胜率 > 旧胜率才更新 config.py（通过正则安全写入）
+
+V10.9.6 修复：
+  ① check_signal_results() 彻底丢弃 ccxt，改用 Binance Futures REST API 直连
+  ② 启动时自动执行 historical_training → expired 迁移，解锁历史训练数据
 ════════════════════════════════════════════════════════════════
 """
-import re, time, json, logging
+import re, time, json, logging, os
+import requests
 from datetime import datetime
 from typing import Optional
 
@@ -51,8 +56,17 @@ class EvolutionEngine:
         主进化入口。
         全局样本守门：总样本数 < 50 时直接 return，不推报告。
         三轨独立进化后推送进化报告到 REPORT 频道。
+        V10.9.6：首次运行自动解锁 historical_training 数据。
         """
         from signal_bot.output.database import db
+
+        # V10.9.6：一次性迁移 historical_training → expired（幂等，多次执行无副作用）
+        try:
+            migrated = db.migrate_historical_to_expired()
+            if migrated > 0:
+                logger.info(f"[进化引擎] 历史样本解锁：{migrated} 条")
+        except Exception as e:
+            logger.warning(f"[进化引擎] 历史样本迁移失败: {e}")
 
         total_samples = db.get_total_signal_count()
         if total_samples < EVOLUTION_GLOBAL_MIN_SAMPLES:
@@ -232,78 +246,112 @@ class EvolutionEngine:
 
     # ──────────────────────────────────────────────────────────
     # 每小时检查：pending 信号 win/loss/expired 结算
+    # V10.9.6：丢弃 ccxt，改用 Binance Futures REST API 直连
     # ──────────────────────────────────────────────────────────
     def check_signal_results(self):
         """
         每小时运行：检查pending信号，判定 win/loss/expired。
         TP1达到→win；触及止损→loss；超48H→expired。
+
+        V10.9.6：使用 Binance Futures REST API（/fapi/v1/ticker/24hr）
+                 彻底移除 ccxt 依赖，解决结算引擎因 ccxt 失败导致所有信号永久 pending 的问题。
         """
-        import os
         from signal_bot.output.database import db
         pending = db.get_pending_signals(older_than_hours=1)
         if not pending:
             return
 
-        import ccxt
-        try:
-            raw_proxy = os.environ.get("PROXY_URL", "")
-            proxies   = {}
-            if raw_proxy:
+        # 代理配置（复用全局代理设置）
+        raw_proxy = os.environ.get("PROXY_URL", "")
+        proxies   = {}
+        if raw_proxy:
+            raw_proxy = raw_proxy.strip()
+            if not raw_proxy.startswith("http"):
                 parts = raw_proxy.split(":")
                 if len(parts) == 4:
                     h, p, u, pw = parts
                     raw_proxy = f"http://{u}:{pw}@{h}:{p}"
-                proxies = {"http": raw_proxy, "https": raw_proxy}
-            ex = ccxt.binance({
-                "options": {"defaultType": "future"},
-                "proxies": proxies,
-                "enableRateLimit": True,
-            })
-        except Exception as e:
-            logger.warning(f"[进化引擎] 交易所初始化失败: {e}")
-            return
+            proxies = {"http": raw_proxy, "https": raw_proxy}
+
+        BINANCE_FUTURES_URL = "https://fapi.binance.com/fapi/v1/ticker/24hr"
+        settled = 0
 
         for sig in pending:
             try:
-                sym_ccxt = sig["symbol"].replace("USDT", "/USDT:USDT")
-                ticker   = ex.fetch_ticker(sym_ccxt)
-                high     = ticker.get("high", 0) or 0
-                low      = ticker.get("low",  0) or 0
-                tp1      = sig.get("tp1", 0) or 0
-                sl       = sig.get("stop_loss", 0) or 0
-                direction= sig.get("direction", "LONG")
+                symbol = sig["symbol"]
+                tp1    = float(sig.get("tp1", 0) or 0)
+                sl     = float(sig.get("stop_loss", 0) or 0)
+                direction = sig.get("direction", "LONG")
 
+                # 先处理超时 expired（无论 API 成功与否）
+                ts = sig.get("timestamp", "")
+                age_h = 0.0
+                if ts:
+                    try:
+                        age_h = (datetime.utcnow() - datetime.fromisoformat(ts)).total_seconds() / 3600
+                    except Exception:
+                        pass
+                if age_h > 48:
+                    db.update_signal_status(sig["id"], "expired")
+                    settled += 1
+                    continue
+
+                # 跳过没有有效 tp1/sl 的信号（无法判定 win/loss，等过期）
+                if tp1 <= 0 and sl <= 0:
+                    continue
+
+                # 调用 Binance Futures REST API 获取 24H 高低价
+                resp = requests.get(
+                    BINANCE_FUTURES_URL,
+                    params={"symbol": symbol},
+                    proxies=proxies,
+                    timeout=8,
+                )
+                resp.raise_for_status()
+                ticker = resp.json()
+                high   = float(ticker.get("highPrice", 0) or 0)
+                low    = float(ticker.get("lowPrice",  0) or 0)
+
+                # 判定结算
                 if direction == "LONG":
-                    if high >= tp1 > 0:
+                    if tp1 > 0 and high >= tp1:
                         db.update_signal_status(sig["id"], "win")
+                        settled += 1
                     elif sl > 0 and low <= sl:
                         db.update_signal_status(sig["id"], "loss")
-                else:
+                        settled += 1
+                else:  # SHORT
                     if tp1 > 0 and low <= tp1:
                         db.update_signal_status(sig["id"], "win")
+                        settled += 1
                     elif sl > 0 and high >= sl:
                         db.update_signal_status(sig["id"], "loss")
+                        settled += 1
 
-                ts = sig.get("timestamp", "")
-                if ts:
-                    age_h = (datetime.now() - datetime.fromisoformat(ts)).total_seconds() / 3600
-                    if age_h > 48 and db.get_signal_status(sig["id"]) == "pending":
-                        db.update_signal_status(sig["id"], "expired")
             except Exception as e:
-                logger.debug(f"[进化引擎] 信号结算失败 {sig.get('id')}: {e}")
+                logger.debug(f"[进化引擎] 信号结算失败 {sig.get('id')} {sig.get('symbol')}: {e}")
+
+        if settled > 0:
+            logger.info(f"[进化引擎] 本轮结算：{settled}/{len(pending)} 条信号已更新状态")
 
     # ──────────────────────────────────────────────────────────
     def _generate_report(self, results: dict, total_samples: int) -> str:
+        from signal_bot.output.database import db
+        sample_counts = db.get_sample_counts_by_track()
+
         lines = [
-            "🧬 <b>【系统进化报告 V10.9.0】</b>",
+            "🧬 <b>【系统进化报告 V10.9.6】</b>",
             "━━━━━━━━━━━━━━━━━━━",
             f"📦 全局样本总量：{total_samples} 条",
         ]
         track_emoji = {"MAJOR": "🔵", "MACRO": "🟡", "ALTCOIN": "🔴"}
+        from signal_bot.config import EVOLUTION_MIN_SAMPLES
         for track, res in results.items():
-            emoji  = track_emoji.get(track, "⚪")
-            status = res.get("status", "未知")
-            lines.append(f"{emoji} <b>{track}轨</b>：{status}")
+            emoji     = track_emoji.get(track, "⚪")
+            status    = res.get("status", "未知")
+            n_samples = sample_counts.get(track, 0)
+            required  = EVOLUTION_MIN_SAMPLES.get(track, 30)
+            lines.append(f"{emoji} <b>{track}轨</b>：{status} ({n_samples}/{required}条)")
             if res.get("current_win_rate"):
                 lines.append(
                     f"   胜率：{res['current_win_rate']} → {res['new_win_rate']}"
@@ -311,13 +359,12 @@ class EvolutionEngine:
             if res.get("params_changed"):
                 for p, v in res["params_changed"].items():
                     lines.append(f"   {p} → {v}")
-            if res.get("sample_count"):
-                lines.append(f"   样本数：{res['sample_count']}条")
         from signal_bot.config import EVOLUTION_HOURS
+        from signal_bot.engine.signal_fusion import WEIGHT_MODEL_TAG
         lines += [
             "━━━━━━━━━━━━━━━━━━━",
             f"⏱ 下次进化：{EVOLUTION_HOURS}小时后",
-            f"🕐 {datetime.now().strftime('%Y-%m-%d %H:%M')} UTC",
-            "<i>[当前权重模型：V10.8.9-Alpha]</i>",
+            f"🕐 {datetime.utcnow().strftime('%Y-%m-%d %H:%M')} UTC",
+            f"<i>[当前权重模型：{WEIGHT_MODEL_TAG}]</i>",
         ]
         return "\n".join(lines)
