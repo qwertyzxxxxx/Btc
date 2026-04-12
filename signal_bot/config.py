@@ -54,8 +54,27 @@ CQ_SSR_LOW_PERCENTILE   = 0.20    # SSR历史20%分位以下激活long_bonus
 # ── 第5.5层：链上深度验证（OnChainValidator）────────────────
 ONCHAIN_WHALE_RATIO_HIGH     = 0.85   # 巨鲸比例>85%警告
 ONCHAIN_EXCHANGE_INFLOW_WARN = 5000   # 单次流入>5000枚触发抛压警告
-ONCHAIN_STABLECOIN_SURGE_PCT = 0.10   # 稳定币流入增加>10%=买盘信号
+ONCHAIN_STABLECOIN_SURGE_PCT = 0.10   # 稳定币流入增加>10%=普通买盘信号(+10)
+ONCHAIN_SSR_STRONG_SURGE_PCT = 0.15   # V10.9.6：强力稳定币流入>15% + 底部→+20[买盘预警]
+ONCHAIN_BOTTOM_PCT           = 0.05   # V10.9.6：价格在20H最低价上方5%以内=底部震荡
 ONCHAIN_MINER_FLOW_WARN      = 1000   # 矿工→交易所>1000BTC警告
+
+# ── V10.9.6 宏观熔断模式（MACRO_EVENT_MODE）─────────────────
+MACRO_EVENT_CACHE_TTL        = 600    # 宏观事件检测缓存10分钟
+MACRO_EVENT_WEIGHT_MACRO     = 0.70   # 熔断激活时：宏观数据权重70%（正常30%）
+MACRO_EVENT_WEIGHT_TECH      = 0.30   # 熔断激活时：技术面权重30%（正常50%）
+MACRO_EVENT_WEIGHT_ONCHAIN   = 0.00   # 熔断激活时：链上权重归零（新闻主导）
+MACRO_EVENT_KEYWORDS = [              # 触发宏观熔断的关键词列表
+    "crash", "ban", "hack", "war", "sanctions", "crisis", "emergency",
+    "shutdown", "collapse", "fraud", "sec", "federal reserve",
+    "interest rate hike", "regulation", "bankrupt", "contagion",
+]
+
+# ── V10.9.6 社交热度衰减算法（LunarCrush 4H MA）─────────────
+SOCIAL_MOMENTUM_MA_RATIO     = 1.5   # 当前热度 > 4H均线×1.5触发计数
+SOCIAL_MOMENTUM_MIN_CYCLES   = 3     # 连续3个扫描周期持续超均线→激活
+SOCIAL_MOMENTUM_BONUS        = 10    # 社交热度持续爆发：ALTCOIN+10分
+SOCIAL_HISTORY_HOURS         = 4     # 历史窗口：保留最近4小时数据
 
 # ── 第六层：推送阈值控制 ─────────────────────────────────────
 PUSH_THRESHOLD          = 60     # V10.9.5：75→60  ≥60分推送（激进模式）

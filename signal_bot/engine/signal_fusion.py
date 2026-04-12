@@ -1,12 +1,18 @@
 """
-V10.8.9 — 核心引擎：信号融合（七层漏斗串联 + V10.8.9三轨权重模型）
+V10.9.6 — 核心引擎：信号融合（七层漏斗串联 + 因果驱动权重模型）
 
-权重模型 V10.8.9-Alpha：
-  MAJOR   → 技术60% + 链上30% + 衍生品10%  （关闭情绪/社交）
+权重模型 V10.9.5：
+  MAJOR   → 技术50% + 链上40% + 衍生品10%
   MACRO   → 技术50% + 宏观30% + 链上20%
-  ALTCOIN → 衍生品40% + 社交热度35% + 技术25%  （链上归零）
+  ALTCOIN → 衍生品40% + 社交热度35% + 技术25%
 
-Gemini裁判：score >= 75 触发因果审计（V10.8.9从85降至75）
+V10.9.6 新增：
+  ① MACRO_EVENT_MODE：CryptoPanic检测到Critical级别新闻时，
+     MACRO轨临时切换为 宏观70% + 技术30%（因果主导）
+  ② 链上买盘预警：稳定币大量流入+价格底部震荡 → MAJOR +20分
+  ③ 社交热度衰减算法：4H MA持续爆发3周期 → ALTCOIN +10分
+
+Gemini裁判：score >= 75 触发因果审计
 任何单层异常均记录日志后跳过该层，使用默认值继续，不中断流程。
 """
 import time, logging
@@ -14,7 +20,7 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-WEIGHT_MODEL_TAG = "V10.9.5"
+WEIGHT_MODEL_TAG = "V10.9.6"
 
 TECH_MAX_RAW  = 75.0   # V10.9.5更新：volume(25)+bb(30)+announce(20)=75
 DERIV_MAX_RAW = 35.0   # L2衍生品满分：funding(20)+liquidation(15)
@@ -55,21 +61,28 @@ class SignalFusion:
     # ──────────────────────────────────────────────────────────
     # V10.8.9 三轨权重融合评分器
     # ──────────────────────────────────────────────────────────
-    def _v1089_weighted_score(
+    def _v1096_weighted_score(
         self,
         track: str,
         raw_scores: dict,
         cluster_density: float,
         social_spike_score: float,
         cq_long_bonus: bool,
+        macro_event_active: bool = False,
     ) -> int:
         """
-        将L2原始分量按V10.8.9轨道权重融合，输出0-100加权分。
+        V10.9.6 三轨加权融合（含宏观熔断模式）。
 
-        MAJOR   : tech60% + onchain30% + deriv10%  （onchain使用中性基准50）
-        MACRO   : tech50% + macro30%  + onchain20% （macro由CQ long_bonus推断）
-        ALTCOIN : deriv40% + social35% + tech25%   （链上归零）
+        正常模式：
+          MAJOR   : tech50% + onchain40% + deriv10%
+          MACRO   : tech50% + macro30%  + onchain20%
+          ALTCOIN : deriv40% + social35% + tech25%
+
+        MACRO_EVENT_MODE（宏观熔断激活时，仅MACRO轨）：
+          MACRO   : macro70% + tech30%  （onchain归零，新闻主导因果）
         """
+        from signal_bot.config import MACRO_EVENT_WEIGHT_MACRO, MACRO_EVENT_WEIGHT_TECH
+
         tech_raw = (
             raw_scores.get("volume", 0)
             + raw_scores.get("bb", 0)
@@ -77,27 +90,36 @@ class SignalFusion:
         )
         tech_n = min(100.0, tech_raw / TECH_MAX_RAW * 100)
 
-        deriv_l2 = raw_scores.get("funding", 0) + raw_scores.get("liquidation", 0)
+        deriv_l2   = raw_scores.get("funding", 0) + raw_scores.get("liquidation", 0)
         deriv_l2_n = min(100.0, deriv_l2 / DERIV_MAX_RAW * 100)
-        deriv_n = cluster_density * 0.60 + deriv_l2_n * 0.40
+        deriv_n    = cluster_density * 0.60 + deriv_l2_n * 0.40
 
         onchain_n = 50.0
-
-        social_n = min(100.0, max(0.0, social_spike_score))
-
-        macro_n = 80.0 if cq_long_bonus else 50.0
+        social_n  = min(100.0, max(0.0, social_spike_score))
+        macro_n   = 80.0 if cq_long_bonus else 50.0
 
         if track == "MAJOR":
-            # V10.9.5：tech 60%→50%，onchain 30%→40%（补偿链上数据话语权）
             score = tech_n * 0.50 + onchain_n * 0.40 + deriv_n * 0.10
         elif track == "MACRO":
-            score = tech_n * 0.50 + macro_n * 0.30 + onchain_n * 0.20
+            if macro_event_active:
+                # V10.9.6 宏观熔断：新闻驱动，宏观权重大幅提升
+                score = tech_n * MACRO_EVENT_WEIGHT_TECH + macro_n * MACRO_EVENT_WEIGHT_MACRO
+                logger.info(
+                    f"[Fusion-W] MACRO_EVENT_MODE激活："
+                    f" macro={macro_n:.0f}×{MACRO_EVENT_WEIGHT_MACRO}"
+                    f" tech={tech_n:.0f}×{MACRO_EVENT_WEIGHT_TECH}"
+                    f" → weighted={score:.1f}"
+                )
+            else:
+                score = tech_n * 0.50 + macro_n * 0.30 + onchain_n * 0.20
         else:
             score = deriv_n * 0.40 + social_n * 0.35 + tech_n * 0.25
 
         logger.debug(
             f"[Fusion-W] {track} tech={tech_n:.0f} deriv={deriv_n:.0f} "
-            f"social={social_n:.0f} macro={macro_n:.0f} → weighted={score:.1f}"
+            f"social={social_n:.0f} macro={macro_n:.0f}"
+            f"{' [MACRO_EVENT]' if macro_event_active else ''}"
+            f" → weighted={score:.1f}"
         )
         return int(score)
 
@@ -136,10 +158,12 @@ class SignalFusion:
         if all(v == 0 for v in raw_scores.values()):
             return None
 
-        # ── V10.8.9 权重评分：获取辅助数据 ──────────────────
+        # ── V10.9.6 权重评分：获取辅助数据 ──────────────────
         cluster_density    = 50.0
         social_spike_score = 50.0
         cq_long_bonus      = False
+        macro_event_state  = {"active": False, "level": "", "headline": "", "count": 0}
+        social_momentum    = False
 
         if track == "ALTCOIN":
             try:
@@ -155,6 +179,13 @@ class SignalFusion:
             except Exception as e:
                 logger.debug(f"[Fusion-W] {symbol} Social Spike获取失败（用默认50）: {e}")
 
+        if track == "MACRO":
+            # V10.9.6：检测宏观熔断模式
+            try:
+                macro_event_state = feeds["cryptopanic"].get_macro_event_mode()
+            except Exception as e:
+                logger.debug(f"[Fusion-MacroEvent] 宏观事件检测失败（跳过）: {e}")
+
         try:
             from signal_bot.config import CQ_SSR_LOW_PERCENTILE
             ssr_pct       = self.cq_gate._cache.get("ssr_percentile", 0.5)
@@ -162,13 +193,30 @@ class SignalFusion:
         except Exception:
             pass
 
-        # ── V10.8.9 三轨加权基础分 ───────────────────────────
-        score = self._v1089_weighted_score(
-            track, raw_scores, cluster_density, social_spike_score, cq_long_bonus
+        # ── V10.9.6 三轨加权基础分 ───────────────────────────
+        score = self._v1096_weighted_score(
+            track, raw_scores, cluster_density, social_spike_score,
+            cq_long_bonus, macro_event_state.get("active", False)
         )
 
         if score == 0:
             return None
+
+        # ── V10.9.6 社交热度持续爆发加分（ALTCOIN专属）──────
+        if track == "ALTCOIN":
+            try:
+                social_momentum = feeds["lunarcrush"].is_social_momentum_sustained(
+                    symbol, social_spike_score
+                )
+                if social_momentum:
+                    from signal_bot.config import SOCIAL_MOMENTUM_BONUS
+                    score = min(score + SOCIAL_MOMENTUM_BONUS, 115)
+                    logger.info(
+                        f"[Fusion-Social] {symbol} 社交热度持续爆发+{SOCIAL_MOMENTUM_BONUS}分"
+                        f" → score={score}"
+                    )
+            except Exception as e:
+                logger.debug(f"[Fusion-Social] {symbol} 社交动量检测失败（跳过）: {e}")
 
         # ── 第三层：CoinGlass轧空加分（仅ALTCOIN）────────────
         squeeze_detail = ""
@@ -214,8 +262,10 @@ class SignalFusion:
         }
         if track != "ALTCOIN":
             try:
+                # V10.9.6：传入 binance_feed 供底部震荡检测使用
                 onchain_result = self.onchain.validate(
-                    symbol, direction, score, feeds["cryptoquant"]
+                    symbol, direction, score,
+                    feeds["cryptoquant"], feeds.get("binance")
                 )
                 score = onchain_result["adjusted_score"]
             except Exception as e:
@@ -267,6 +317,7 @@ class SignalFusion:
             gate_result, onchain_result, cq_result, gemini_result,
             feeds["binance"],
             cluster_density, social_spike_score,
+            macro_event_state, social_momentum,
         )
 
     # ──────────────────────────────────────────────────────────
@@ -276,6 +327,7 @@ class SignalFusion:
         gate_result, onchain_result, cq_result, gemini_result,
         binance_feed,
         cluster_density=50.0, social_spike_score=50.0,
+        macro_event_state=None, social_momentum=False,
     ) -> dict:
         """组装推送用信号字典，含止盈止损和动态杠杆"""
         from signal_bot.config import (
@@ -337,9 +389,11 @@ class SignalFusion:
             "onchain_bonus":  onchain_result["bonus"],
             "cq_long_bonus":  cq_result.get("long_bonus_label", ""),
             "gemini":         gemini_result,
-            "cluster_density":   cluster_density,
+            "cluster_density":    cluster_density,
             "social_spike_score": social_spike_score,
-            "weight_model":   WEIGHT_MODEL_TAG,
+            "macro_event":        macro_event_state or {},
+            "social_momentum":    social_momentum,
+            "weight_model":       WEIGHT_MODEL_TAG,
         }
 
     def _record_to_db(self, symbol, track, direction, score,

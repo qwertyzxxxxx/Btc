@@ -220,11 +220,31 @@ def _format_major(sig: dict) -> str:
 
 
 def _format_altcoin(sig: dict) -> str:
-    """ALTCOIN/MACRO轨道推送模板"""
+    """ALTCOIN/MACRO轨道推送模板（V10.9.6含宏观熔断横幅）"""
     score     = sig.get("score", 0)
     strength  = _signal_strength_tag(score)
+    track     = sig.get("track", "ALTCOIN")
+
+    # V10.9.6：MACRO_EVENT_MODE 横幅
+    macro_event = sig.get("macro_event") or {}
+    macro_banner = ""
+    if track == "MACRO" and macro_event.get("active"):
+        level    = macro_event.get("level", "HIGH")
+        headline = macro_event.get("headline", "")
+        macro_banner = (
+            f"⚡ <b>[MACRO_EVENT_MODE {level}]</b>\n"
+            f"  宏观权重已切换为 70%宏观 + 30%技术\n"
+            f"  触发事件：{headline}\n"
+            f"━━━━━━━━━━━━━━━━━━━"
+        )
+
+    # V10.9.6：社交热度持续横幅
+    social_banner = ""
+    if track == "ALTCOIN" and sig.get("social_momentum"):
+        social_banner = "🔥 <b>[社交热度持续爆发]</b> 4H均线×1.5+，+10分加成已激活"
+
     track_tag = {"ALTCOIN": "🔴【山寨信号】⚡", "MACRO": "🟡【宏观信号】"}.get(
-        sig.get("track", "ALTCOIN"), "⚪【信号】"
+        track, "⚪【信号】"
     )
     d_cn      = _direction_cn(sig.get("direction", "NEUTRAL"))
     signals   = "\n".join(f"  {s}" for s in sig.get("signals", []))
@@ -238,13 +258,17 @@ def _format_altcoin(sig: dict) -> str:
         icon = "✅" if gemini.get("approved") else "❌"
         gemini_sec = f"🤖 AI裁判 {icon}：{gemini.get('reason','')}"
 
-    lines = [
-        f"{track_tag}",
+    lines = [f"{track_tag}"]
+    if macro_banner:
+        lines.append(macro_banner)
+    lines += [
         "━━━━━━━━━━━━━━━━━━━",
         f"📌 <b>{sig.get('symbol')}</b> | {d_cn} | 评分 <b>{score}</b>/115",
     ]
     if strength:
         lines.append(f"<b>{strength}</b>")
+    if social_banner:
+        lines.append(social_banner)
     lines += [
         signals,
         "━━━━━━━━━━━━━━━━━━━",

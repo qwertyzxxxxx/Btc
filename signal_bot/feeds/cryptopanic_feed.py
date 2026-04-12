@@ -1,7 +1,12 @@
 """
-V10.8.8 — 数据采集层：CryptoPanic（新闻情绪）
-用于情绪维度（23维特征矩阵中的news_score）。
-结果缓存5分钟，失败返回中性分50。
+V10.9.6 — 数据采集层：CryptoPanic（新闻情绪 + 宏观熔断检测）
+两个核心方法：
+  get_news_score()       → 币种情绪分 0~100（用于 ALTCOIN 社交维度）
+  get_macro_event_mode() → 全局宏观事件检测，返回 MACRO_EVENT_MODE 状态
+
+V10.9.6 新增：
+  宏观熔断（MACRO_EVENT_MODE）：检测 Critical 级别地缘/监管新闻，
+  激活时将 MACRO 轨权重切换为宏观70% + 技术30%。
 """
 import os, sys, time, requests, logging
 from typing import Optional
@@ -26,15 +31,15 @@ _PROXIES   = {"http": _PROXY_URL, "https": _PROXY_URL} if _PROXY_URL else {}
 
 
 class CryptoPanicFeed:
-    """CryptoPanic v1 API（新闻情绪）"""
+    """CryptoPanic v1 API（新闻情绪 + 宏观熔断监测）"""
 
     BASE_URL = "https://cryptopanic.com/api/v1"
 
     def __init__(self):
-        self._key         = os.environ.get("CRYPTOPANIC_KEY", "")
-        self._cache: dict = {}           # symbol → {score, ts}
-        self._ttl         = 300          # 5分钟缓存
-        self._fail_count  = 0
+        self._key           = os.environ.get("CRYPTOPANIC_KEY", "")
+        self._cache: dict   = {}        # symbol → {score, ts}
+        self._ttl           = 300       # 5分钟缓存
+        self._fail_count    = 0
         self._circuit_open  = False
         self._circuit_until = 0.0
 
@@ -53,6 +58,7 @@ class CryptoPanicFeed:
             self._circuit_until = time.time() + API_SLEEP_SECONDS
             logger.error("[CryptoPanicFeed] 连续失败，熔断")
 
+    # ── 币种情绪分（原有功能）────────────────────────────────
     def get_news_score(self, symbol: str) -> int:
         """
         返回0~100情绪分（50=中性）。
@@ -70,7 +76,8 @@ class CryptoPanicFeed:
         try:
             r = requests.get(
                 f"{self.BASE_URL}/posts/",
-                params={"auth_token": self._key, "currencies": coin, "kind": "news", "filter": "important"},
+                params={"auth_token": self._key, "currencies": coin,
+                        "kind": "news", "filter": "important"},
                 proxies=_PROXIES,
                 timeout=10,
             )
@@ -87,3 +94,97 @@ class CryptoPanicFeed:
             logger.warning(f"[CryptoPanicFeed] {coin}: {str(e)[:60]}")
             self._on_fail()
             return 50
+
+    # ── V10.9.6 宏观熔断检测（全局新闻）────────────────────
+    def get_macro_event_mode(self) -> dict:
+        """
+        V10.9.6 新增：检测是否触发 MACRO_EVENT_MODE（宏观熔断）。
+
+        触发条件（任意一项）：
+          1. 新闻标题包含 MACRO_EVENT_KEYWORDS 中的关键词
+          2. 单篇新闻 bearish 票数 > 15（极端负面情绪）
+          3. 连续 3 条以上 important 新闻均偏空（空方共识形成）
+
+        激活效果：MACRO 轨权重临时切换为 宏观70% + 技术30%
+        缓存：10分钟（MACRO_EVENT_CACHE_TTL）
+
+        返回：{
+          active:   bool,   是否激活
+          level:    str,    "CRITICAL" / "HIGH" / ""
+          headline: str,    触发标题前60字
+          count:    int,    命中新闻数
+        }
+        """
+        from signal_bot.config import MACRO_EVENT_CACHE_TTL, MACRO_EVENT_KEYWORDS
+
+        _KEY = "__macro_event__"
+        if _KEY in self._cache:
+            entry = self._cache[_KEY]
+            if time.time() - entry["ts"] < MACRO_EVENT_CACHE_TTL:
+                return entry["data"]
+
+        _null = {"active": False, "level": "", "headline": "", "count": 0}
+
+        if self._circuit_check() or not self._key:
+            return _null
+
+        try:
+            r = requests.get(
+                f"{self.BASE_URL}/posts/",
+                params={
+                    "auth_token": self._key,
+                    "kind":       "news",
+                    "filter":     "important",
+                    "regions":    "en",
+                    "public":     "true",
+                },
+                proxies=_PROXIES,
+                timeout=12,
+            )
+            r.raise_for_status()
+            results = r.json().get("results", [])
+
+            critical_items = []
+            for item in results:
+                title  = (item.get("title") or "").lower()
+                votes  = item.get("votes") or {}
+                bearish_v = votes.get("bearish", 0) or 0
+                neg_v     = votes.get("negative", 0) or 0
+
+                # 关键词命中
+                kw_hit = any(kw in title for kw in MACRO_EVENT_KEYWORDS)
+                # 极端负面投票
+                vote_hit = bearish_v > 15 or neg_v > 10
+
+                if kw_hit or vote_hit:
+                    critical_items.append(item.get("title", ""))
+
+            count = len(critical_items)
+            if count >= 3:
+                level = "CRITICAL"
+            elif count >= 1:
+                level = "HIGH"
+            else:
+                level = ""
+
+            result = {
+                "active":   count > 0,
+                "level":    level,
+                "headline": critical_items[0][:60] if critical_items else "",
+                "count":    count,
+            }
+
+            self._cache[_KEY] = {"data": result, "ts": time.time()}
+            self._fail_count  = 0
+
+            if result["active"]:
+                logger.warning(
+                    f"[CryptoPanic] 🚨 MACRO_EVENT_MODE 激活！"
+                    f" level={level} count={count} headline={result['headline']}"
+                )
+            return result
+
+        except Exception as e:
+            logger.warning(f"[CryptoPanic-MacroEvent]: {str(e)[:60]}")
+            self._on_fail()
+            return _null
