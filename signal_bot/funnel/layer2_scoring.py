@@ -1,7 +1,11 @@
 """
-V10.8.8 — 第二层：五大信号打分
+V10.9.5 — 第二层：五大信号打分
 主战周期 1H，辅助周期 4H。
 A 成交量异常 / B 布林带突破 / C 资金费率极端 / D 币安公告 / E 爆仓集群
+
+V10.9.5 灵敏度对齐：
+  A 量能阶梯：≥4x→+25（满档），2.5~4x→+15（低档），<2.5x→0
+  B 布林带权重：+20→+30（缩口半分 +15）
 任何单信号异常均 try-except 跳过，不中断整体评分流程。
 """
 import math, logging
@@ -103,12 +107,15 @@ class SignalScorer:
     # ── 信号A：成交量异常 ─────────────────────────────────────
     def _check_volume_spike(self, symbol: str, feed) -> Tuple[int, str, str]:
         """
-        1H量 > 均量×5倍 → 满分25
-        1H量 > 均量×3倍 → 半分12
+        V10.9.5 三档量能阶梯：
+          ≥ 4.0x 均量 → +25（满档爆量）
+          ≥ 2.5x 均量 → +15（低档放量）
+          < 2.5x       →  +0（忽略）
         """
         from signal_bot.config import (
-            SCORE_VOLUME_SPIKE, VOLUME_SPIKE_RATIO,
-            VOLUME_SPIKE_HALF_RATIO, VOLUME_SPIKE_PERIOD, PRIMARY_TF,
+            SCORE_VOLUME_SPIKE, SCORE_VOLUME_LOW,
+            VOLUME_SPIKE_RATIO, VOLUME_SPIKE_HALF_RATIO,
+            VOLUME_SPIKE_PERIOD, PRIMARY_TF,
         )
         bars = feed.get_ohlcv(symbol, PRIMARY_TF, limit=VOLUME_SPIKE_PERIOD + 1)
         if not bars or len(bars) < VOLUME_SPIKE_PERIOD + 1:
@@ -120,18 +127,19 @@ class SignalScorer:
         price_up  = bars[-1][4] >= bars[-1][1]   # 收盘 >= 开盘
         direction = "LONG" if price_up else "SHORT"
 
-        if ratio >= VOLUME_SPIKE_RATIO:
-            return SCORE_VOLUME_SPIKE, direction, f"量比{ratio:.1f}x爆量"
-        elif ratio >= VOLUME_SPIKE_HALF_RATIO:
-            return SCORE_VOLUME_SPIKE // 2, direction, f"量比{ratio:.1f}x放量"
+        if ratio >= VOLUME_SPIKE_RATIO:         # ≥ 4.0x → 满档 +25
+            return SCORE_VOLUME_SPIKE, direction, f"量比{ratio:.1f}x爆量🔥"
+        elif ratio >= VOLUME_SPIKE_HALF_RATIO:  # ≥ 2.5x → 低档 +15
+            return SCORE_VOLUME_LOW, direction, f"量比{ratio:.1f}x放量📊"
         return 0, "NEUTRAL", ""
 
     # ── 信号B：布林带突破/缩口 ────────────────────────────────
     def _check_bb_breakout(self, symbol: str, feed) -> Tuple[int, str, str]:
         """
-        BB宽<2.5% + 突破上轨 → LONG +20
-        BB宽<2.5% + 突破下轨 → SHORT +20
-        BB宽<2.5% 未突破 → 预警 +10
+        V10.9.5 BB权重提升：
+        BB宽<2.5% + 突破上轨 → LONG  +30（满分，原+20）
+        BB宽<2.5% + 突破下轨 → SHORT +30（满分，原+20）
+        BB宽<2.5% 未突破    → 预警  +15（半分，原+10）
         """
         from signal_bot.config import (
             SCORE_BB_BREAKOUT, BB_WIDTH_THRESHOLD,
@@ -152,11 +160,11 @@ class SignalScorer:
         b_dn    = price < bb_dn * (1 - BB_BREAKOUT_PCT)
 
         if squeeze and b_up:
-            return SCORE_BB_BREAKOUT, "LONG",  f"BB宽{bb_w*100:.2f}%突破上轨"
+            return SCORE_BB_BREAKOUT, "LONG",  f"BB宽{bb_w*100:.2f}%突破上轨📈"
         elif squeeze and b_dn:
-            return SCORE_BB_BREAKOUT, "SHORT", f"BB宽{bb_w*100:.2f}%跌破下轨"
+            return SCORE_BB_BREAKOUT, "SHORT", f"BB宽{bb_w*100:.2f}%跌破下轨📉"
         elif squeeze:
-            return SCORE_BB_BREAKOUT // 2, "NEUTRAL", f"BB极度收窄{bb_w*100:.2f}%蓄力"
+            return SCORE_BB_BREAKOUT // 2, "NEUTRAL", f"BB极度收窄{bb_w*100:.2f}%蓄力⏳"
         return 0, "NEUTRAL", ""
 
     # ── 信号C：资金费率极端值 ─────────────────────────────────

@@ -110,7 +110,7 @@ def push_api_alert(source: str, method: str):
 # ── 启动通知 ───────────────────────────────────────────────────
 def push_startup():
     msg = (
-        f"🚀 <b>V10.8.8 Sovereign Evolution 已上线</b>\n"
+        f"🚀 <b>V10.9.5 Sovereign Evolution 已上线</b>\n"
         f"⏰ {bjt_str()} 北京时间\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"🔵 MAJOR轨：BTC / ETH / SOL\n"
@@ -122,7 +122,12 @@ def push_startup():
         f"  • DNA自动重组（RandomForest 48H进化）\n"
         f"  • Gamma挤压锁死 | 全模块化解耦\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 推送门槛：≥75分 | Gemini裁判：≥85分\n"
+        f"📊 V10.9.5 灵敏度对齐：\n"
+        f"  • 推送门槛：≥60分（激进模式）\n"
+        f"  • ⚠️ 弱信号/观察位：60~79分\n"
+        f"  • 🔥 强信号/狙击位：≥80分\n"
+        f"  • Gemini裁判：≥75分（强信号专属）\n"
+        f"  • BB权重：+30 | 量能阈值：2.5x/4x\n"
         f"🔄 扫描周期：5分钟 | 链上缓存：1小时"
     )
     send_telegram(msg)
@@ -147,8 +152,20 @@ def _direction_cn(direction: str) -> str:
     return {"LONG": "📈 做多", "SHORT": "📉 做空", "NEUTRAL": "⚖️ 中性"}.get(direction, direction)
 
 
+def _signal_strength_tag(score: int) -> str:
+    """V10.9.5：根据评分返回信号强度标签"""
+    from signal_bot.config import SIGNAL_STRONG_SCORE, SIGNAL_WEAK_SCORE
+    if score >= SIGNAL_STRONG_SCORE:
+        return "🔥 强信号 / 狙击位"
+    elif score >= SIGNAL_WEAK_SCORE:
+        return "⚠️ 弱信号 / 观察位"
+    return ""
+
+
 def _format_major(sig: dict) -> str:
     """MAJOR轨道推送模板（含ATR止盈止损和Gemini分析）"""
+    score     = sig.get("score", 0)
+    strength  = _signal_strength_tag(score)
     d_cn      = _direction_cn(sig.get("direction", "NEUTRAL"))
     signals   = "\n".join(f"  {s}" for s in sig.get("signals", []))
     onchain   = sig.get("onchain_label", "")
@@ -167,9 +184,13 @@ def _format_major(sig: dict) -> str:
         )
 
     lines = [
-        f"🔵 <b>【主流币信号 V10.8.8】</b>",
+        f"🔵 <b>【主流币信号 V10.9.5】</b>",
         "━━━━━━━━━━━━━━━━━━━",
-        f"📌 <b>{sig.get('symbol')}</b> | {d_cn} | 评分 <b>{sig.get('score')}</b>/115",
+        f"📌 <b>{sig.get('symbol')}</b> | {d_cn} | 评分 <b>{score}</b>/115",
+    ]
+    if strength:
+        lines.append(f"<b>{strength}</b>")
+    lines += [
         signals,
         "━━━━━━━━━━━━━━━━━━━",
         f"🎯 入场：${sig.get('entry', 0):,.4g}",
@@ -193,13 +214,15 @@ def _format_major(sig: dict) -> str:
         "━━━━━━━━━━━━━━━━━━━",
         f"⏰ {sig.get('timestamp', bjt_str())} BJT",
         "⚠️ 严格止损，合约不抗单",
-        f"<i>[当前权重模型：{sig.get('weight_model','V10.8.9-Alpha')}]</i>",
+        f"<i>[当前权重模型：{sig.get('weight_model','V10.9.5')}]</i>",
     ]
     return "\n".join(lines)
 
 
 def _format_altcoin(sig: dict) -> str:
     """ALTCOIN/MACRO轨道推送模板"""
+    score     = sig.get("score", 0)
+    strength  = _signal_strength_tag(score)
     track_tag = {"ALTCOIN": "🔴【山寨信号】⚡", "MACRO": "🟡【宏观信号】"}.get(
         sig.get("track", "ALTCOIN"), "⚪【信号】"
     )
@@ -218,7 +241,11 @@ def _format_altcoin(sig: dict) -> str:
     lines = [
         f"{track_tag}",
         "━━━━━━━━━━━━━━━━━━━",
-        f"📌 <b>{sig.get('symbol')}</b> | {d_cn} | 评分 <b>{sig.get('score')}</b>/115",
+        f"📌 <b>{sig.get('symbol')}</b> | {d_cn} | 评分 <b>{score}</b>/115",
+    ]
+    if strength:
+        lines.append(f"<b>{strength}</b>")
+    lines += [
         signals,
         "━━━━━━━━━━━━━━━━━━━",
     ]
@@ -242,7 +269,7 @@ def _format_altcoin(sig: dict) -> str:
         "━━━━━━━━━━━━━━━━━━━",
         f"⏰ {sig.get('timestamp', bjt_str())} BJT",
         "⚠️ 山寨极高风险，仓位≤5%，严格止损",
-        f"<i>[当前权重模型：{sig.get('weight_model','V10.8.9-Alpha')}]</i>",
+        f"<i>[当前权重模型：{sig.get('weight_model','V10.9.5')}]</i>",
     ]
     return "\n".join(lines)
 

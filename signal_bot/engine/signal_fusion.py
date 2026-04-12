@@ -14,9 +14,9 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-WEIGHT_MODEL_TAG = "V10.8.9-Alpha"
+WEIGHT_MODEL_TAG = "V10.9.5"
 
-TECH_MAX_RAW  = 65.0   # L2技术面满分：volume(25)+bb(20)+announce(20)
+TECH_MAX_RAW  = 75.0   # V10.9.5更新：volume(25)+bb(30)+announce(20)=75
 DERIV_MAX_RAW = 35.0   # L2衍生品满分：funding(20)+liquidation(15)
 
 
@@ -88,7 +88,8 @@ class SignalFusion:
         macro_n = 80.0 if cq_long_bonus else 50.0
 
         if track == "MAJOR":
-            score = tech_n * 0.60 + onchain_n * 0.30 + deriv_n * 0.10
+            # V10.9.5：tech 60%→50%，onchain 30%→40%（补偿链上数据话语权）
+            score = tech_n * 0.50 + onchain_n * 0.40 + deriv_n * 0.10
         elif track == "MACRO":
             score = tech_n * 0.50 + macro_n * 0.30 + onchain_n * 0.20
         else:

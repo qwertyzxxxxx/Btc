@@ -12,16 +12,17 @@ ALTCOIN_TOP_N           = 15           # 取成交量Top15（降噪，减少API�
 ALTCOIN_SCAN_DELAY      = 0.3          # 每枚扫描间隔（限速0.3s）
 
 # ── 第二层：五大信号得分权重 ──────────────────────────────────
-SCORE_VOLUME_SPIKE      = 25   # A：成交量异常
-SCORE_BB_BREAKOUT       = 20   # B：布林带突破/缩口
+SCORE_VOLUME_SPIKE      = 25   # A：成交量异常（满分，≥4倍）
+SCORE_VOLUME_LOW        = 15   # A：成交量放量（低档，2.5~4倍）  V10.9.5新增
+SCORE_BB_BREAKOUT       = 30   # B：布林带突破/缩口  V10.9.5：20→30
 SCORE_FUNDING_EXTREME   = 20   # C：资金费率极端
 SCORE_BINANCE_ANNOUNCE  = 20   # D：币安官方公告
 SCORE_LIQ_CLUSTER       = 15   # E：爆仓集群（4H振幅>8%）
 BASE_MAX_SCORE          = 100  # 基础满分
 
 # ── 第二层：各信号触发阈值 ────────────────────────────────────
-VOLUME_SPIKE_RATIO      = 5.0      # 1H量 > 20周期均量×5倍触发满分
-VOLUME_SPIKE_HALF_RATIO = 3.0      # 3~5倍触发半分（+12）
+VOLUME_SPIKE_RATIO      = 4.0      # V10.9.5：5.0→4.0（满分档：≥4倍均量）
+VOLUME_SPIKE_HALF_RATIO = 2.5      # V10.9.5：3.0→2.5（低档：2.5~4倍 → +15）
 VOLUME_SPIKE_PERIOD     = 20       # 均量周期（20根1H K线）
 BB_WIDTH_THRESHOLD      = 0.025    # 布林带宽度<2.5%触发缩口
 BB_BREAKOUT_PCT         = 0.002    # 突破上下轨额外缓冲0.2%
@@ -57,9 +58,11 @@ ONCHAIN_STABLECOIN_SURGE_PCT = 0.10   # 稳定币流入增加>10%=买盘信号
 ONCHAIN_MINER_FLOW_WARN      = 1000   # 矿工→交易所>1000BTC警告
 
 # ── 第六层：推送阈值控制 ─────────────────────────────────────
-PUSH_THRESHOLD          = 75     # ≥75分推送，<75仅记录（降噪模式）
-SQUEEZE_MIN_SCORE       = 75     # 轧空触发后最低75分才推
-GEMINI_MIN_SCORE        = 75     # ≥75分才触发Gemini因果审计（V10.8.9降至推送门槛）
+PUSH_THRESHOLD          = 60     # V10.9.5：75→60  ≥60分推送（激进模式）
+SQUEEZE_MIN_SCORE       = 60     # 轧空触发后最低60分才推
+GEMINI_MIN_SCORE        = 75     # ≥75分触发Gemini因果审计（强信号裁判门槛）
+SIGNAL_STRONG_SCORE     = 80     # V10.9.5：≥80分标注[🔥 强信号/狙击位]
+SIGNAL_WEAK_SCORE       = 60     # V10.9.5：60~79分标注[⚠️ 弱信号/观察位]
 
 # ── 第七层：频道白名单 ────────────────────────────────────────
 VALID_TRACKS = ["MAJOR", "MACRO", "ALTCOIN"]

@@ -1,12 +1,12 @@
 {
-  "timestamp_bj": "2026-04-11 11:40",
+  "timestamp_bj": "2026-04-12 16:58",
   "mode_ok": false,
-  "final_win_rate": 0.6666666666666666,
+  "final_win_rate": 0.75,
   "final_weights": {
-    "A_turnover": 0.55,
-    "B_ema_dev": 0.35,
-    "C_whale_ratio": 0.05,
-    "D_news": 0.05
+    "A_turnover": 0.3,
+    "B_ema_dev": 0.25,
+    "C_whale_ratio": 0.2,
+    "D_news": 0.25
   },
   "enable_gamma": true,
   "monsters": [
@@ -29,6 +29,15 @@
       "day_ts": 1775692800000
     },
     {
+      "symbol": "AIOTUSDT",
+      "date": "2026-04-11",
+      "pct_gain": 161.2,
+      "open": 0.0325,
+      "close": 0.08489,
+      "launch_ts": 1775692800000,
+      "day_ts": 1775865600000
+    },
+    {
       "symbol": "SIRENUSDT",
       "date": "2026-03-22",
       "pct_gain": 145.0,
@@ -45,6 +54,15 @@
       "close": 0.44785,
       "launch_ts": 1774828800000,
       "day_ts": 1775001600000
+    },
+    {
+      "symbol": "AIOTUSDT",
+      "date": "2026-04-02",
+      "pct_gain": 114.1,
+      "open": 0.01446,
+      "close": 0.03096,
+      "launch_ts": 1774915200000,
+      "day_ts": 1775088000000
     },
     {
       "symbol": "SIRENUSDT",
@@ -68,10 +86,10 @@
   "correction_log": [
     {
       "round": 1,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例都出现了 Gamma 挤压，且 A、B 因子权重为 0，导致对短期爆发信号捕捉不足。",
-      "comment": "增加 A 和 B 的权重以捕捉换手率和超卖信号，并保留 Gamma 保护以应对挤压。",
+      "diagnosis": "失败案例皆为 Gamma 挤压，权重分配未充分考虑此风险，导致做空信号误判。",
+      "comment": "增加 A 和 C 权重，提高对换手率和巨鲸的敏感度，并明确开启 Gamma 挤压保护。",
       "old_weights": {
         "A_turnover": 0.4,
         "B_ema_dev": 0.3,
@@ -79,193 +97,206 @@
         "D_news": 0.1
       },
       "new_weights": {
-        "A_turnover": 0.5,
-        "B_ema_dev": 0.3,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.05
+        "A_turnover": 0.45,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 2,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例中Gamma挤压导致价格剧烈波动，A和B因子权重过低未能有效捕捉启动信号。",
-      "comment": "增加A和B因子权重以捕捉交易量和超卖信号，同时加强Gamma挤压保护以应对剧烈波动。",
+      "diagnosis": "失败案例均与Gamma挤压相关，表明未能有效规避此风险，模型对Gamma挤压的识别和应对不足。",
+      "comment": "增加巨鲸比率权重，并明确加强Gamma挤压保护，以应对高波动性风险。",
       "old_weights": {
-        "A_turnover": 0.5,
-        "B_ema_dev": 0.3,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.05
+        "A_turnover": 0.45,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.15
       },
       "new_weights": {
         "A_turnover": 0.4,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.1
+        "B_ema_dev": 0.1,
+        "C_whale_ratio": 0.35,
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 3,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例均未触发 A (换手率) 和 B (EMA 偏离率)，表明启动信号不明确，导致错过上涨机会。",
-      "comment": "加强 A 和 B 的权重，同时保留 Gamma 挤压防护，以捕捉爆发前的底部信号。",
+      "diagnosis": "失败案例均在 Gamma 挤压条件下出现，表明模型未能识别并规避此风险，导致做空策略失效。",
+      "comment": "略微增加巨鲸比重，降低 EMA 偏离，并开启 Gamma 挤压保护。",
       "old_weights": {
         "A_turnover": 0.4,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.1
+        "B_ema_dev": 0.1,
+        "C_whale_ratio": 0.35,
+        "D_news": 0.15
       },
       "new_weights": {
-        "A_turnover": 0.55,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.05,
-        "D_news": 0.05
+        "A_turnover": 0.4,
+        "B_ema_dev": 0.05,
+        "C_whale_ratio": 0.4,
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 4,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例均出现在 SIRENUSDT，且 Gamma 挤压是共同点，表明现有模型未充分识别此风险。",
-      "comment": "增加巨鲸比率和新闻权重，同时加强 Gamma 挤压保护，以应对高波动和潜在的挤压风险。",
+      "diagnosis": "失败案例因子A和B权重过低，未能捕捉到换手率和超卖信号，同时Gamma挤压判断错误。",
+      "comment": "提高A和B权重以捕捉启动信号，降低C权重并加强Gamma挤压保护。",
       "old_weights": {
-        "A_turnover": 0.55,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.05,
-        "D_news": 0.05
+        "A_turnover": 0.4,
+        "B_ema_dev": 0.05,
+        "C_whale_ratio": 0.4,
+        "D_news": 0.15
       },
       "new_weights": {
         "A_turnover": 0.5,
-        "B_ema_dev": 0.3,
-        "C_whale_ratio": 0.1,
-        "D_news": 0.1
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 5,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例中A和B因子权重全为0，表明启动条件A（换手率）和B（EMA21偏离率）可能被低估，导致错过部分潜在妖币。",
-      "comment": "增加A和B权重以捕捉更广泛的启动信号，并适当提高C和D以平衡成功案例的特征。",
+      "diagnosis": "失败案例集中于SIRENUSDT，可能因Gamma挤压导致对冲无效，但收益为正，问题在于未能捕捉到100%以上的单日涨幅。",
+      "comment": "增加换手率权重，降低EMA偏离率，略微提升巨鲸比重，以期捕捉更强的启动信号，并加强Gamma挤压保护。",
       "old_weights": {
         "A_turnover": 0.5,
-        "B_ema_dev": 0.3,
-        "C_whale_ratio": 0.1,
-        "D_news": 0.1
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.15
       },
       "new_weights": {
-        "A_turnover": 0.35,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.15
+        "A_turnover": 0.55,
+        "B_ema_dev": 0.1,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.1
       },
       "enable_gamma": true
     },
     {
       "round": 6,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例中 C 和 D 因子得分极高，表明对 Gamma 挤压的信号重视不足，导致空头被强制平仓。",
-      "comment": "增加 C 和 D 权重，同时激活 Gamma 挤压保护，以规避高 OI 风险。",
+      "diagnosis": "失败案例均与Gamma挤压相关，表明未能有效识别和规避此类风险，导致潜在收益受损。",
+      "comment": "略微降低换手率权重，增加EMA偏离率和新闻权重，并加强Gamma挤压保护。",
       "old_weights": {
-        "A_turnover": 0.35,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.15
+        "A_turnover": 0.55,
+        "B_ema_dev": 0.1,
+        "C_whale_ratio": 0.25,
+        "D_news": 0.1
       },
       "new_weights": {
-        "A_turnover": 0.3,
-        "B_ema_dev": 0.3,
+        "A_turnover": 0.5,
+        "B_ema_dev": 0.15,
         "C_whale_ratio": 0.2,
-        "D_news": 0.2
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 7,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "因子A和B权重过低，未能捕捉到成交量和超卖信号，导致错过妖币启动信号。",
-      "comment": "提升A和B权重以更敏锐地捕捉启动信号，并保持Gamma挤压保护。",
+      "diagnosis": "失败案例都与SIRENUSDT的Gamma挤压有关，模型未有效识别或规避此风险。",
+      "comment": "保持现有权重，重点加强对Gamma挤压风险的识别和处理，以提高胜率。",
       "old_weights": {
-        "A_turnover": 0.3,
-        "B_ema_dev": 0.3,
+        "A_turnover": 0.5,
+        "B_ema_dev": 0.15,
         "C_whale_ratio": 0.2,
-        "D_news": 0.2
+        "D_news": 0.15
       },
       "new_weights": {
-        "A_turnover": 0.4,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.1
+        "A_turnover": 0.5,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.15
       },
       "enable_gamma": true
     },
     {
       "round": 8,
-      "win_rate": 0.6666666666666666,
+      "win_rate": 0.75,
       "status": "CORRECTING",
-      "diagnosis": "失败案例SIRENUSDT的“Gamma挤压”警告，表明对Gamma挤压的低估，以及对指数A、B的权重过低，未能有效识别真正启动信号。",
-      "comment": "提高换手率权重并启用Gamma保护，以捕捉更强的启动信号并规避风险。",
+      "diagnosis": "失败案例均发生在SIRENUSDT，疑似因子A和B权重过低，未能捕捉到早期成交量爆发和超卖信号。",
+      "comment": "提升A和B权重以更好地捕捉妖币启动信号，并加强Gamma挤压保护以应对潜在做空风险。",
       "old_weights": {
-        "A_turnover": 0.4,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.15,
-        "D_news": 0.1
+        "A_turnover": 0.5,
+        "B_ema_dev": 0.15,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.15
       },
       "new_weights": {
-        "A_turnover": 0.55,
-        "B_ema_dev": 0.35,
-        "C_whale_ratio": 0.05,
-        "D_news": 0.05
+        "A_turnover": 0.3,
+        "B_ema_dev": 0.25,
+        "C_whale_ratio": 0.2,
+        "D_news": 0.25
       },
       "enable_gamma": true
     }
   ],
   "candidates": [
     {
-      "symbol": "FUNUSDT",
-      "score": 66.2,
-      "price": 0.000709,
-      "rsi": 29.7,
-      "bb_width": 8.47,
+      "symbol": "NOMUSDT",
+      "score": 66.5,
+      "price": 0.004124,
+      "rsi": 41.5,
+      "bb_width": 5.61,
       "ema_dev": 100.0,
+      "turnover": 80.0,
+      "whale": 25.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -8.269
+    },
+    {
+      "symbol": "ETHFIUSDT",
+      "score": 56.5,
+      "price": 0.4154,
+      "rsi": 16.7,
+      "bb_width": 2.2,
+      "ema_dev": 60.0,
+      "turnover": 80.0,
+      "whale": 25.0,
+      "news": 50.0,
+      "gamma_squeeze": false,
+      "pct24h": -5.792
+    },
+    {
+      "symbol": "4USDT",
+      "score": 52.5,
+      "price": 0.014864,
+      "rsi": 34.4,
+      "bb_width": 4.32,
+      "ema_dev": 80.0,
       "turnover": 50.0,
       "whale": 25.0,
       "news": 50.0,
       "gamma_squeeze": false,
-      "pct24h": -20.204
+      "pct24h": -12.562
     },
     {
-      "symbol": "NOMUSDT",
-      "score": 49.8,
-      "price": 0.004612,
-      "rsi": 28.2,
-      "bb_width": 11.6,
-      "ema_dev": 100.0,
-      "turnover": 20.0,
+      "symbol": "EDGEUSDT",
+      "score": 47.5,
+      "price": 0.9275,
+      "rsi": 29.2,
+      "bb_width": 2.56,
+      "ema_dev": 60.0,
+      "turnover": 50.0,
       "whale": 25.0,
       "news": 50.0,
       "gamma_squeeze": false,
-      "pct24h": -32.34
-    },
-    {
-      "symbol": "FIOUSDT",
-      "score": 49.8,
-      "price": 0.004291,
-      "rsi": 35.8,
-      "bb_width": 6.26,
-      "ema_dev": 100.0,
-      "turnover": 20.0,
-      "whale": 25.0,
-      "news": 50.0,
-      "gamma_squeeze": false,
-      "pct24h": -8.014
+      "pct24h": -7.986
     }
   ]
 }
