@@ -12,12 +12,12 @@ ALTCOIN_TOP_N           = 15           # 取成交量Top15（降噪，减少API�
 ALTCOIN_SCAN_DELAY      = 0.3          # 每枚扫描间隔（限速0.3s）
 
 # ── 第二层：五大信号得分权重 ──────────────────────────────────
-SCORE_VOLUME_SPIKE      = 25   # A：成交量异常（满分，≥4倍）
+SCORE_VOLUME_SPIKE      = 20   # 进化引擎更新 04-12 10:25
 SCORE_VOLUME_LOW        = 15   # A：成交量放量（低档，2.5~4倍）  V10.9.5新增
-SCORE_BB_BREAKOUT       = 30   # B：布林带突破/缩口  V10.9.5：20→30
-SCORE_FUNDING_EXTREME   = 20   # C：资金费率极端
-SCORE_BINANCE_ANNOUNCE  = 20   # D：币安官方公告
-SCORE_LIQ_CLUSTER       = 15   # E：爆仓集群（4H振幅>8%）
+SCORE_BB_BREAKOUT       = 26   # 进化引擎更新 04-12 10:25
+SCORE_FUNDING_EXTREME   = 16   # 进化引擎更新 04-12 10:25
+SCORE_BINANCE_ANNOUNCE  = 16   # 进化引擎更新 04-12 10:25
+SCORE_LIQ_CLUSTER       = 11   # 进化引擎更新 04-12 10:25
 BASE_MAX_SCORE          = 100  # 基础满分
 
 # ── 第二层：各信号触发阈值 ────────────────────────────────────
