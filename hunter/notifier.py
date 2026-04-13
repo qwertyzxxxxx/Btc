@@ -4,12 +4,27 @@ notifier.py — Telegram推送
   1. 大白话版：给普通用户看，简单易懂
   2. 后端版：技术详情，给懂行的人看
 """
+import time
 import requests
 import logging
 from datetime import datetime
 from config import TG_TOKEN, TG_MAJOR, TG_ALT
 
 log = logging.getLogger(__name__)
+
+# ── 推送去重（防双进程或意外重调用）──────────────────────
+# key = "BTCUSDT_LONG"，value = 上次推送时间戳
+# 同币种同方向 60 秒内只推一次
+_sent_cache: dict[str, float] = {}
+
+def _is_duplicate(symbol: str, direction: str, window_sec: int = 60) -> bool:
+    key = f"{symbol}_{direction}"
+    now = time.time()
+    if key in _sent_cache and now - _sent_cache[key] < window_sec:
+        log.warning(f"[去重] {symbol} {direction} 60s内已推送，跳过重复消息")
+        return True
+    _sent_cache[key] = now
+    return False
 
 
 # ══════════════════════════════════════
@@ -111,9 +126,8 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
 
     if direction == "LONG":
         intro = (
-            f"{coin}出现了爆量信号——成交量突然放大，K线收阳，"
-            f"说明有大资金在买入。"
-            f"同时做空的人被套很深（资金费很低），这种情况容易快速拉升。"
+            f"{coin}出现了爆量信号——成交量突然放大，说明有大资金在买入。"
+            f"这种情况容易快速拉升。"
         )
         op_tip = "轻仓做，当天出场，别拿过夜"
     else:
@@ -122,6 +136,14 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
             f"现在成交量在萎缩、做多的人过热——这种情况历史上通常要大幅回调。"
         )
         op_tip = "做空要极轻仓，分批入，快进快出，绝对不能拿过夜"
+
+    # 资金费为正时，做多额外风险提示
+    funding_warn = ""
+    if direction == "LONG" and funding > 0.0005:
+        funding_warn = (
+            f"\n⚠️ 注意：当前多头较多（资金费 +{funding*100:.4f}%），"
+            f"风险稍高，建议减半仓位"
+        )
 
     now = datetime.now().strftime("%m-%d %H:%M")
     return (
@@ -139,7 +161,8 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"✅ 赢的空间是亏的 <b>{levels['rr']}倍</b>\n"
         f"⚡ 建议杠杆：<b>3倍</b>（山寨风险大，轻仓！）\n"
-        f"⚠️ {op_tip}\n"
+        f"⚠️ {op_tip}"
+        f"{funding_warn}\n"
         f"🕐 {now}"
     )
 
@@ -260,6 +283,8 @@ def send_major(symbol: str, direction: str, levels: dict,
     第一条：大白话，普通人能看懂
     第二条：后端技术详情
     """
+    if _is_duplicate(symbol, direction):
+        return
     chat = TG_MAJOR
     send(chat, _plain_major(symbol, direction, levels, dist))
     send(chat, _tech_major(symbol, direction, levels, detail, dist))
@@ -273,6 +298,8 @@ def send_alt(symbol: str, direction: str, levels: dict,
     第一条：大白话，普通人能看懂
     第二条：后端技术详情
     """
+    if _is_duplicate(symbol, direction):
+        return
     chat = TG_ALT
     send(chat, _plain_alt(symbol, direction, levels, signals, change, rank_info, funding))
     send(chat, _tech_alt(symbol, direction, levels, detail, signals, change, rank_info, funding))

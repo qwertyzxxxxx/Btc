@@ -87,18 +87,26 @@ def calc_levels(df, direction: str) -> dict | None:
     atr = get_atr(df)
 
     if direction == "LONG":
+        # 入场/止损：用时间最近的摆动低点（支撑位）
         entry = lows[0]["price"]
         sl    = lows[1]["price"] - atr * 0.3
-        tp1   = highs[0]["price"]
-        tp2   = highs[1]["price"]
-        tp3   = tp2 + (tp2 - tp1)
+
+        # TP：从低到高排列（TP1最容易先到，TP3最远）
+        h_prices = sorted(h["price"] for h in highs)   # 价格升序
+        tp1 = h_prices[0]
+        tp2 = h_prices[1] if len(h_prices) >= 2 else tp1 + (tp1 - entry)
+        tp3 = h_prices[2] if len(h_prices) >= 3 else tp2 + (tp2 - tp1)
 
     else:  # SHORT
+        # 入场/止损：用时间最近的摆动高点（阻力位）
         entry = highs[0]["price"]
         sl    = highs[1]["price"] + atr * 0.3
-        tp1   = lows[0]["price"]
-        tp2   = lows[1]["price"]
-        tp3   = tp2 - (tp1 - tp2)
+
+        # TP：从高到低排列（TP1最近最容易到，TP3最低）
+        l_prices = sorted((l["price"] for l in lows), reverse=True)  # 价格降序
+        tp1 = l_prices[0]
+        tp2 = l_prices[1] if len(l_prices) >= 2 else tp1 - (entry - tp1)
+        tp3 = l_prices[2] if len(l_prices) >= 3 else tp2 - (tp1 - tp2)
 
     # 基础校验
     if entry <= 0 or sl <= 0 or tp1 <= 0:
