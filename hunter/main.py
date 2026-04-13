@@ -13,16 +13,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 # ── 防止多实例同时运行 ──────────────────────────────────
-LOCK_FILE = Path(__file__).parent.parent / ".hunter.lock"
+# 用绝对路径 /tmp/，避免相对路径在不同工作目录下重复创建
+LOCK_FILE = Path("/tmp/signal_hunter.lock")
 
 def _acquire_lock() -> bool:
     """尝试获取运行锁，返回 True 表示成功"""
     if LOCK_FILE.exists():
         try:
             old_pid = int(LOCK_FILE.read_text().strip())
-            # 检查该 PID 是否还在运行
-            os.kill(old_pid, 0)
-            return False   # 进程还活着，不允许重复启动
+            os.kill(old_pid, 0)   # 发 0 信号：只检查进程是否存在
+            return False           # 进程还活着，拒绝重复启动
         except (ProcessLookupError, ValueError):
             pass  # 旧进程已死，可以覆盖锁
     LOCK_FILE.write_text(str(os.getpid()))
@@ -33,6 +33,12 @@ def _release_lock():
         LOCK_FILE.unlink(missing_ok=True)
     except Exception:
         pass
+
+def _handle_signal(sig, frame):
+    """SIGTERM / SIGINT：释放锁后干净退出"""
+    log.info(f"[锁] 收到信号 {sig}，释放锁并退出")
+    _release_lock()
+    sys.exit(0)
 
 from hunter  import scan_all
 from notifier import send
@@ -58,13 +64,19 @@ log = logging.getLogger(__name__)
 
 
 def main():
+    import signal as _signal
+
     # ── 防重复启动 ──────────────────────────────
     if not _acquire_lock():
-        log.warning(f"[锁] 已有实例运行中，PID={LOCK_FILE.read_text().strip()}，本进程退出")
+        existing = LOCK_FILE.read_text().strip()
+        log.warning(f"[锁] 已有实例运行中（PID={existing}），本进程退出，不发Telegram通知")
         sys.exit(0)
 
+    # 注册退出时释放锁（正常退出 + 信号退出 + 崩溃退出）
     import atexit
     atexit.register(_release_lock)
+    _signal.signal(_signal.SIGTERM, _handle_signal)
+    _signal.signal(_signal.SIGINT,  _handle_signal)
 
     log.info("=" * 55)
     log.info("信号猎手启动")
