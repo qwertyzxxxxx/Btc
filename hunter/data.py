@@ -71,50 +71,85 @@ def get_24h_change(symbol: str) -> float:
         return 0.0
 
 
+def _pct_from_ticker(v: dict) -> float | None:
+    """
+    从 ticker 字典提取涨跌幅（百分比 → 小数）
+    ccxt 的 percentage 字段已是百分数（如 5.23），需除以100
+    Binance 合约可能用 info.priceChangePercent 字段
+    """
+    pct = v.get("percentage")
+    if pct is not None:
+        return float(pct) / 100
+
+    # 尝试从原始 info 里取
+    info = v.get("info") or {}
+    raw = info.get("priceChangePercent")
+    if raw is not None:
+        try:
+            return float(raw) / 100
+        except Exception:
+            pass
+
+    # 最后用 change/last 计算
+    chg  = v.get("change")
+    last = v.get("last")
+    if chg and last and last != 0:
+        return float(chg) / float(last)
+
+    return None
+
+
 def get_alt_symbols(top_n: int = 15) -> list[tuple[str, float, int]]:
     """
     实时抓取涨跌榜
     返回：[(symbol, change_pct, rank), ...]
     涨榜前N + 跌榜前N，排除主流币，去重
     rank: 正数=涨榜名次，负数=跌榜名次
+
+    兼容 Binance 合约的两种 key 格式：
+      BTC/USDT       (现货/简化)
+      BTC/USDT:USDT  (永续合约标准格式)
     """
     try:
         tickers = exchange.fetch_tickers()
-        # 只看USDT永续合约，有涨跌幅数据的
-        usdt_futures = {
-            k: v for k, v in tickers.items()
-            if k.endswith("/USDT") and v.get("percentage") is not None
-        }
-        exclude = set(MAJOR_SYMBOLS)
 
         def to_symbol(k: str) -> str:
-            return k.replace("/USDT", "USDT")
+            """BTC/USDT 或 BTC/USDT:USDT  →  BTCUSDT"""
+            base = k.split("/")[0]
+            return f"{base}USDT"
 
-        sorted_all = sorted(
-            usdt_futures.items(),
-            key=lambda x: x[1]["percentage"],
-            reverse=True
-        )
+        # 接受含 /USDT 的所有 key（含 :USDT 后缀的合约）
+        usdt_tickers: list[tuple[str, float]] = []
+        for k, v in tickers.items():
+            if "/USDT" not in k:
+                continue
+            pct = _pct_from_ticker(v)
+            if pct is None:
+                continue
+            usdt_tickers.append((k, pct))
+
+        exclude = set(MAJOR_SYMBOLS)
+        sorted_all = sorted(usdt_tickers, key=lambda x: x[1], reverse=True)
 
         gainers: list[tuple[str, float, int]] = []
         losers:  list[tuple[str, float, int]] = []
 
-        for k, v in sorted_all:
+        for k, pct in sorted_all:
             sym = to_symbol(k)
             if sym in exclude:
                 continue
             if len(gainers) < top_n:
-                gainers.append((sym, float(v["percentage"]) / 100, len(gainers) + 1))
+                gainers.append((sym, pct, len(gainers) + 1))
 
-        for k, v in reversed(sorted_all):
+        for k, pct in reversed(sorted_all):
             sym = to_symbol(k)
             if sym in exclude:
                 continue
             if len(losers) < top_n:
-                losers.append((sym, float(v["percentage"]) / 100, -(len(losers) + 1)))
+                losers.append((sym, pct, -(len(losers) + 1)))
 
         # 去重（涨榜优先保留rank）
-        seen: set[str] = set()
+        seen:   set[str] = set()
         result: list[tuple[str, float, int]] = []
         for sym, chg, rank in gainers + losers:
             if sym not in seen:

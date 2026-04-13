@@ -1,14 +1,38 @@
 """
 main.py — 启动入口
 设置日志 → 发开机消息 → 进入5分钟扫描循环
+防重复：通过 .hunter.lock 文件避免同时跑多个实例
 """
 import sys
+import os
 import time
 import logging
 from pathlib import Path
 
 # 让Python能找到同目录的模块
 sys.path.insert(0, str(Path(__file__).parent))
+
+# ── 防止多实例同时运行 ──────────────────────────────────
+LOCK_FILE = Path(__file__).parent.parent / ".hunter.lock"
+
+def _acquire_lock() -> bool:
+    """尝试获取运行锁，返回 True 表示成功"""
+    if LOCK_FILE.exists():
+        try:
+            old_pid = int(LOCK_FILE.read_text().strip())
+            # 检查该 PID 是否还在运行
+            os.kill(old_pid, 0)
+            return False   # 进程还活着，不允许重复启动
+        except (ProcessLookupError, ValueError):
+            pass  # 旧进程已死，可以覆盖锁
+    LOCK_FILE.write_text(str(os.getpid()))
+    return True
+
+def _release_lock():
+    try:
+        LOCK_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 from hunter  import scan_all
 from notifier import send
@@ -34,6 +58,14 @@ log = logging.getLogger(__name__)
 
 
 def main():
+    # ── 防重复启动 ──────────────────────────────
+    if not _acquire_lock():
+        log.warning(f"[锁] 已有实例运行中，PID={LOCK_FILE.read_text().strip()}，本进程退出")
+        sys.exit(0)
+
+    import atexit
+    atexit.register(_release_lock)
+
     log.info("=" * 55)
     log.info("信号猎手启动")
     log.info(f"扫描间隔：{SCAN_INTERVAL_SEC}秒")
