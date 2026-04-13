@@ -31,16 +31,24 @@ MAJOR_RR_MIN     = 2.0   # 最低盈亏比
 # ══════════════════════════════════════
 ALT_LEVERAGE     = 3
 ALT_SL_MAX_PCT   = 0.05  # 止损最大5%
-ALT_RR_MIN       = 2.0
 
-# 山寨做多触发条件（满足2个即触发）
-ALT_VOL_RATIO    = 5.0      # 量比 > 5倍
+# 山寨做多触发条件（A/B/C 三个独立条件，任意2个满足触发）
+# A: 量比 > ALT_VOL_RATIO
+# B: 当前K线收阳
+# C: 资金费 < ALT_FUNDING_LOW
+ALT_VOL_RATIO    = 3.0      # 量比门槛（原5倍降到3倍）
 ALT_FUNDING_LOW  = -0.0005  # 资金费 < -0.05%（空头过热）
 
-# 山寨做空触发条件（三个必须全中）
-ALT_SURGE_MIN    = 0.50   # 24H涨幅 > 50%
+# 山寨做空触发条件（X+Y 满足即触发，Z 可选加强）
+# X: 24H涨幅 > ALT_SURGE_MIN
+# Y: 量比 < ALT_VOL_SHRINK
+# Z: 资金费 > ALT_FUNDING_HIGH
+ALT_SURGE_MIN    = 0.80   # 24H涨幅 > 80%（原50%调高，避免假信号）
 ALT_VOL_SHRINK   = 0.60   # 当前量 < 均量的60%
-ALT_FUNDING_HIGH = 0.0010 # 资金费 > +0.10%（多头过热）
+ALT_FUNDING_HIGH = 0.0005 # 资金费 > +0.05%（原+0.10%降低门槛）
+
+# 山寨盈亏比（独立于主流）
+ALT_RR_MIN       = 1.5    # 最低1.5（原2.0，85%胜率下期望值仍为正）
 
 # ══════════════════════════════════════
 # 推送控制

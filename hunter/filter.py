@@ -5,6 +5,7 @@ filter.py — 五关过滤器（85%胜率标准）
 import logging
 from data import get_df
 from structure import get_ema, find_swings
+from config import MAJOR_RR_MIN, ALT_RR_MIN
 
 log = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ def is_high_confidence(
     # ── 关卡5：盈亏比和止损幅度 ─────────────────────────────
     rr     = levels["rr"]
     sl_pct = levels["sl_pct"]
-    rr_min = 2.0
+    rr_min = MAJOR_RR_MIN if symbol_type == "MAJOR" else ALT_RR_MIN
     sl_max = 3.0 if symbol_type == "MAJOR" else 5.0
 
     if rr < rr_min:

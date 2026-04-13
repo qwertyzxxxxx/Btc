@@ -158,36 +158,52 @@ def scan_alt(symbol: str, change: float, rank_info: str):
     ratio   = vol_now / vol_avg if vol_avg > 0 else 0
     fr      = get_funding(symbol)
 
-    long_signals:  list[str] = []
-    short_signals: list[str] = []
+    # ── 做多：A / B / C 三个独立条件，任意2个满足触发 ──────
+    # A: 量比 > 3x（不管阳阴，量爆就是主力进场）
+    # B: 当前K线收阳（价格动能确认）
+    # C: 资金费 < -0.05%（空头严重过热，轧空前兆）
+    cond_a = ratio >= ALT_VOL_RATIO
+    cond_b = float(last["close"]) > float(last["open"])
+    cond_c = fr < ALT_FUNDING_LOW
 
-    # ── 做多条件 ──────────────────────────────────
-    if ratio >= ALT_VOL_RATIO and float(last["close"]) > float(last["open"]):
-        long_signals.append(f"📊 量比 {ratio:.1f}x 爆量收阳")
+    long_reasons: list[str] = []
+    if cond_a: long_reasons.append(f"📊 量比 {ratio:.1f}x 爆量进场")
+    if cond_b: long_reasons.append("🕯 K线收阳确认")
+    if cond_c: long_reasons.append(f"💰 资金费 {fr*100:.4f}% 空头过热→轧空")
 
-    if fr < ALT_FUNDING_LOW:
-        long_signals.append(f"💰 资金费 {fr*100:.4f}% 空头严重过热→轧空行情")
+    # ── 做空：X + Y 同时满足即触发（Z 可选加强）──────────
+    # X: 24H涨幅 > 80%（暴涨过热）
+    # Y: 量比 < 0.6（量能萎缩，无力续涨）
+    # Z: 资金费 > +0.05%（多头偏热，加速回调）
+    cond_x = change > ALT_SURGE_MIN
+    cond_y = ratio < ALT_VOL_SHRINK
+    cond_z = fr > ALT_FUNDING_HIGH
 
-    # ── 做空条件（三个全中）──────────────────────
-    surge_ok   = change > ALT_SURGE_MIN
-    shrink_ok  = ratio < ALT_VOL_SHRINK
-    funding_ok = fr > ALT_FUNDING_HIGH
-
-    if surge_ok and shrink_ok and funding_ok:
-        short_signals.append(f"📉 24H涨{change*100:.0f}% 量能萎缩至{ratio:.2f}x")
-        short_signals.append(f"💸 资金费 +{fr*100:.4f}% 多头严重过热")
+    short_reasons: list[str] = []
+    if cond_x: short_reasons.append(f"📉 24H涨{change*100:.0f}% 暴涨过热")
+    if cond_y: short_reasons.append(f"📉 量能萎缩至 {ratio:.2f}x 无力续涨")
+    if cond_z: short_reasons.append(f"💸 资金费 +{fr*100:.4f}% 多头偏热")
 
     # ── 决策 ──────────────────────────────────────
-    if len(long_signals) >= 2:
+    long_hit  = sum([cond_a, cond_b, cond_c])
+    short_hit = sum([cond_x, cond_y, cond_z])
+
+    if long_hit >= 2:
         direction = "LONG"
-        signals   = long_signals
-    elif len(short_signals) == 2:
+        signals   = long_reasons
+    elif cond_x and cond_y:        # X+Y 必须同时满足（Z 可选）
         direction = "SHORT"
-        signals   = short_signals
+        signals   = short_reasons
     else:
-        # 预过滤日志：显示未触发入场条件的原因
-        long_ok  = f"量比{ratio:.1f}x{'✅' if ratio >= ALT_VOL_RATIO else '❌'} 阳线{'✅' if float(last['close'])>float(last['open']) else '❌'} 资金{fr*100:.4f}%{'✅' if fr < ALT_FUNDING_LOW else '❌'}"
-        short_ok = f"涨{change*100:.0f}%{'✅' if change>ALT_SURGE_MIN else '❌'} 量{ratio:.2f}x{'✅' if ratio<ALT_VOL_SHRINK else '❌'} 资金{fr*100:.4f}%{'✅' if fr>ALT_FUNDING_HIGH else '❌'}"
+        # 预过滤日志：显示每个条件状态
+        long_ok  = (f"A量{ratio:.1f}x{'✅' if cond_a else '❌'} "
+                    f"B阳{'✅' if cond_b else '❌'} "
+                    f"C资金{fr*100:.4f}%{'✅' if cond_c else '❌'}"
+                    f"（{long_hit}/3）")
+        short_ok = (f"X涨{change*100:.0f}%{'✅' if cond_x else '❌'} "
+                    f"Y量{ratio:.2f}x{'✅' if cond_y else '❌'} "
+                    f"Z资金{fr*100:.4f}%{'✅' if cond_z else '❌'}"
+                    f"（{short_hit}/3）")
         log.info(f"[{symbol}] 预过滤跳过 | 多：{long_ok} | 空：{short_ok}")
         return
 
