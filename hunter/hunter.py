@@ -185,6 +185,10 @@ def scan_alt(symbol: str, change: float, rank_info: str):
         direction = "SHORT"
         signals   = short_signals
     else:
+        # 预过滤日志：显示未触发入场条件的原因
+        long_ok  = f"量比{ratio:.1f}x{'✅' if ratio >= ALT_VOL_RATIO else '❌'} 阳线{'✅' if float(last['close'])>float(last['open']) else '❌'} 资金{fr*100:.4f}%{'✅' if fr < ALT_FUNDING_LOW else '❌'}"
+        short_ok = f"涨{change*100:.0f}%{'✅' if change>ALT_SURGE_MIN else '❌'} 量{ratio:.2f}x{'✅' if ratio<ALT_VOL_SHRINK else '❌'} 资金{fr*100:.4f}%{'✅' if fr>ALT_FUNDING_HIGH else '❌'}"
+        log.info(f"[{symbol}] 预过滤跳过 | 多：{long_ok} | 空：{short_ok}")
         return
 
     # 冷却检查
