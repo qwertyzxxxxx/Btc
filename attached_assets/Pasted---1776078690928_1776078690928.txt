@@ -1,0 +1,819 @@
+从零开始构建完整交易信号系统。删除所有现有代码，按以下规格重建。
+
+================================================================
+## 文件结构
+================================================================
+
+config.py       # 所有参数
+data.py         # 数据获取
+structure.py    # K线结构计算
+filter.py       # 85%胜率五关过滤
+hunter.py       # 主流+山寨信号生成
+notifier.py     # Telegram推送格式
+main.py         # 启动+调度
+
+================================================================
+## config.py
+================================================================
+
+import os
+
+# ══════════════════════════════════════
+# 固定主流币
+# ══════════════════════════════════════
+MAJOR_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+
+# ══════════════════════════════════════
+# 山寨来源：动态抓币安涨跌幅榜
+# ══════════════════════════════════════
+ALT_TOP_N         = 15      # 涨榜前15 + 跌榜前15
+
+# ══════════════════════════════════════
+# 扫描频率
+# ══════════════════════════════════════
+SCAN_INTERVAL_SEC = 300     # 5分钟扫一次
+
+# ══════════════════════════════════════
+# 主流参数
+# ══════════════════════════════════════
+MAJOR_LEVERAGE    = 10
+MAJOR_SL_MAX_PCT  = 0.03    # 止损最大3%
+MAJOR_RR_MIN      = 2.0     # 最低盈亏比
+
+# ══════════════════════════════════════
+# 山寨参数
+# ══════════════════════════════════════
+ALT_LEVERAGE      = 3
+ALT_SL_MAX_PCT    = 0.05    # 止损最大5%
+ALT_RR_MIN        = 2.0
+
+# 山寨做多触发条件
+ALT_VOL_RATIO     = 5.0     # 量比>5倍
+ALT_FUNDING_LOW   = -0.0005 # 资金费<-0.05%
+
+# 山寨做空触发条件（三个全中）
+ALT_SURGE_MIN     = 0.50    # 24H涨幅>50%
+ALT_VOL_SHRINK    = 0.60    # 成交量<均值60%
+ALT_FUNDING_HIGH  = 0.0010  # 资金费>+0.10%
+
+# ══════════════════════════════════════
+# 推送控制
+# ══════════════════════════════════════
+MAX_MAJOR_DAY     = 3       # 主流每日最多3个
+MAX_ALT_DAY       = 5       # 山寨每日最多5个
+COOLDOWN_MAJOR_H  = 4       # 主流同币冷却4小时
+COOLDOWN_ALT_H    = 6       # 山寨同币冷却6小时
+
+# ══════════════════════════════════════
+# Telegram
+# ══════════════════════════════════════
+TG_TOKEN    = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TG_MAJOR    = os.getenv("TG_MAJOR",  os.getenv("TG_CHAT_ID", ""))
+TG_ALT      = os.getenv("TG_ALT",    os.getenv("TG_CHAT_ID", ""))
+
+================================================================
+## data.py
+================================================================
+
+"""
+所有数据获取集中在这里
+其他模块只调用这里的函数
+"""
+
+import ccxt
+import pandas as pd
+import os
+import logging
+
+log = logging.getLogger(__name__)
+
+exchange = ccxt.binance({
+    "apiKey":  os.getenv("BINANCE_API_KEY", ""),
+    "secret":  os.getenv("BINANCE_SECRET", ""),
+    "options": {"defaultType": "future"},
+})
+
+
+def get_df(symbol, timeframe, limit):
+    """获取K线DataFrame"""
+    try:
+        data = exchange.fetch_ohlcv(
+            symbol[:-4] + "/USDT",
+            timeframe,
+            limit=limit
+        )
+        df = pd.DataFrame(
+            data,
+            columns=["ts","open","high","low","close","volume"]
+        )
+        return df
+    except Exception as e:
+        log.error(f"[{symbol}] {timeframe}K线失败: {e}")
+        return None
+
+
+def get_funding(symbol):
+    """获取资金费率"""
+    try:
+        info = exchange.fetch_funding_rate(
+            symbol[:-4] + "/USDT:USDT"
+        )
+        return info.get("fundingRate", 0) or 0
+    except:
+        return 0
+
+
+def get_24h_change(symbol):
+    """获取24H涨跌幅"""
+    try:
+        ticker = exchange.fetch_ticker(symbol[:-4] + "/USDT")
+        return (ticker.get("percentage") or 0) / 100
+    except:
+        return 0
+
+
+def get_alt_symbols(top_n=15):
+    """
+    动态获取涨跌幅榜
+    返回：涨榜前N + 跌榜前N（排除主流币）
+    """
+    from config import MAJOR_SYMBOLS
+    try:
+        tickers = exchange.fetch_tickers()
+        usdt_perp = {
+            k: v for k, v in tickers.items()
+            if k.endswith("/USDT") and v.get("percentage") is not None
+        }
+        sorted_by_change = sorted(
+            usdt_perp.items(),
+            key=lambda x: x[1]["percentage"],
+            reverse=True
+        )
+        exclude = set(MAJOR_SYMBOLS)
+
+        def to_symbol(k):
+            return k.replace("/USDT", "USDT")
+
+        top_gainers = [
+            to_symbol(k) for k, v in sorted_by_change
+            if to_symbol(k) not in exclude
+        ][:top_n]
+
+        top_losers = [
+            to_symbol(k) for k, v in reversed(sorted_by_change)
+            if to_symbol(k) not in exclude
+        ][:top_n]
+
+        result = list(dict.fromkeys(top_gainers + top_losers))
+        log.info(f"动态币种：涨榜{len(top_gainers)}个 跌榜{len(top_losers)}个")
+        return result
+
+    except Exception as e:
+        log.error(f"获取涨跌榜失败: {e}")
+        return []
+
+================================================================
+## structure.py
+================================================================
+
+"""
+从K线计算结构点位
+swing_high / swing_low → 挂单价/止损/止盈
+"""
+
+import ta
+import numpy as np
+import logging
+
+log = logging.getLogger(__name__)
+
+
+def get_ema(df, period):
+    return ta.trend.EMAIndicator(
+        df["close"], window=period
+    ).ema_indicator()
+
+
+def get_atr(df, period=14):
+    try:
+        val = ta.volatility.AverageTrueRange(
+            df["high"], df["low"], df["close"], window=period
+        ).average_true_range().iloc[-1]
+        return val if val > 0 else df["close"].iloc[-1] * 0.02
+    except:
+        return df["close"].iloc[-1] * 0.02
+
+
+def find_swings(df, left=2, right=2):
+    """
+    找摆动高低点
+    swing_low：该K线low比左右各N根都低
+    swing_high：该K线high比左右各N根都高
+    返回最近的3个高点和3个低点（从近到远）
+    """
+    highs = []
+    lows  = []
+    n     = len(df)
+
+    for i in range(left, n - right):
+        # swing_high
+        if all(df["high"].iloc[i] > df["high"].iloc[i-j]
+               for j in range(1, left+1)) and \
+           all(df["high"].iloc[i] > df["high"].iloc[i+j]
+               for j in range(1, right+1)):
+            highs.append({
+                "price": df["high"].iloc[i],
+                "index": i
+            })
+
+        # swing_low
+        if all(df["low"].iloc[i] < df["low"].iloc[i-j]
+               for j in range(1, left+1)) and \
+           all(df["low"].iloc[i] < df["low"].iloc[i+j]
+               for j in range(1, right+1)):
+            lows.append({
+                "price": df["low"].iloc[i],
+                "index": i
+            })
+
+    # 从近到远排序，取最近3个
+    highs = sorted(highs, key=lambda x: x["index"], reverse=True)[:3]
+    lows  = sorted(lows,  key=lambda x: x["index"], reverse=True)[:3]
+
+    return highs, lows
+
+
+def calc_levels(df, direction):
+    """
+    根据方向计算入场/止损/止盈点位
+    全部基于K线结构，不用固定百分比
+
+    做多：
+      挂单 = 最近swing_low（回踩支撑入场）
+      止损 = 次近swing_low（破了结构失效）
+      TP1  = 最近swing_high
+      TP2  = 次近swing_high
+      TP3  = TP2 + (TP2-TP1)
+
+    做空：
+      挂单 = 最近swing_high（反弹阻力入场）
+      止损 = 次近swing_high
+      TP1  = 最近swing_low
+      TP2  = 次近swing_low
+      TP3  = TP2 - (TP1-TP2)
+    """
+    highs, lows = find_swings(df)
+
+    if len(highs) < 2 or len(lows) < 2:
+        return None
+
+    if direction == "LONG":
+        entry = lows[0]["price"]
+        sl    = lows[1]["price"] - get_atr(df) * 0.3
+        tp1   = highs[0]["price"]
+        tp2   = highs[1]["price"] if len(highs) > 1 else tp1 + (tp1 - entry)
+        tp3   = tp2 + (tp2 - tp1)
+
+    else:  # SHORT
+        entry = highs[0]["price"]
+        sl    = highs[1]["price"] + get_atr(df) * 0.3
+        tp1   = lows[0]["price"]
+        tp2   = lows[1]["price"] if len(lows) > 1 else tp1 - (entry - tp1)
+        tp3   = tp2 - (tp1 - tp2)
+
+    # 盈亏比
+    risk = abs(entry - sl)
+    rr   = abs(tp1 - entry) / risk if risk > 0 else 0
+    sl_pct = risk / entry if entry > 0 else 0
+
+    return {
+        "entry":   entry,
+        "sl":      sl,
+        "tp1":     tp1,
+        "tp2":     tp2,
+        "tp3":     tp3,
+        "rr":      round(rr, 2),
+        "sl_pct":  round(sl_pct * 100, 2),
+    }
+
+================================================================
+## filter.py
+================================================================
+
+"""
+85%胜率五关过滤
+全部通过才推送，缺一个丢弃
+"""
+
+import ta
+import logging
+from data import get_df
+from structure import get_ema, find_swings
+
+log = logging.getLogger(__name__)
+
+
+def is_high_confidence(symbol, direction, levels, symbol_type="MAJOR"):
+    """
+    五关检查，返回 (passed: bool, reason: str)
+    """
+
+    # ── 关卡1：4H大趋势方向 ───────────────────
+    df_4h = get_df(symbol, "4h", 60)
+    if df_4h is None or len(df_4h) < 55:
+        return False, "关卡1：4H数据不足"
+
+    ema20_4h = get_ema(df_4h, 20).iloc[-1]
+    ema50_4h = get_ema(df_4h, 50).iloc[-1]
+    gap_pct  = abs(ema20_4h - ema50_4h) / ema50_4h
+
+    if gap_pct < 0.001:
+        return False, "关卡1：4H趋势不明（EMA粘合）"
+
+    if direction == "LONG" and ema20_4h < ema50_4h:
+        return False, "关卡1：4H趋势向下，不做多"
+
+    if direction == "SHORT" and ema20_4h > ema50_4h:
+        return False, "关卡1：4H趋势向上，不做空"
+
+    # ── 关卡2：1H结构位精准度 ────────────────
+    df_1h = get_df(symbol, "1h", 100)
+    if df_1h is None or len(df_1h) < 30:
+        return False, "关卡2：1H数据不足"
+
+    highs, lows = find_swings(df_1h)
+    price       = df_1h["close"].iloc[-1]
+    entry       = levels["entry"]
+
+    if direction == "LONG":
+        if not lows:
+            return False, "关卡2：找不到结构支撑"
+        nearest_low = lows[0]["price"]
+        dist = abs(entry - nearest_low) / nearest_low
+        if dist > 0.003:
+            return False, f"关卡2：未在结构支撑位（距离{dist*100:.2f}%>0.3%）"
+
+    if direction == "SHORT":
+        if not highs:
+            return False, "关卡2：找不到结构阻力"
+        nearest_high = highs[0]["price"]
+        dist = abs(entry - nearest_high) / nearest_high
+        if dist > 0.003:
+            return False, f"关卡2：未在结构阻力位（距离{dist*100:.2f}%>0.3%）"
+
+    # ── 关卡3：三周期共振 ────────────────────
+    df_15m = get_df(symbol, "15m", 60)
+    if df_15m is None or len(df_15m) < 55:
+        return False, "关卡3：15M数据不足"
+
+    ema20_1h = get_ema(df_1h, 20).iloc[-1]
+    ema50_1h = get_ema(df_1h, 50).iloc[-1]
+    ema20_15 = get_ema(df_15m, 20).iloc[-1]
+    ema50_15 = get_ema(df_15m, 50).iloc[-1]
+
+    trend_4h  = 1 if ema20_4h > ema50_4h else -1
+    trend_1h  = 1 if ema20_1h > ema50_1h else -1
+    trend_15m = 1 if ema20_15 > ema50_15 else -1
+
+    if not (trend_4h == trend_1h == trend_15m):
+        return False, (
+            f"关卡3：三周期不共振"
+            f"（4H{'↑' if trend_4h>0 else '↓'}"
+            f" 1H{'↑' if trend_1h>0 else '↓'}"
+            f" 15M{'↑' if trend_15m>0 else '↓'}）"
+        )
+
+    # ── 关卡4：量能配合 ──────────────────────
+    if len(df_1h) >= 6:
+        vol_now = df_1h["volume"].iloc[-1]
+        vol_avg = df_1h["volume"].iloc[-6:-1].mean()
+        ratio   = vol_now / vol_avg if vol_avg > 0 else 0
+        if ratio < 1.5:
+            return False, f"关卡4：量能不足（{ratio:.2f}x<1.5x）"
+    else:
+        return False, "关卡4：K线数量不足"
+
+    # ── 关卡5：盈亏比和止损幅度 ──────────────
+    rr     = levels["rr"]
+    sl_pct = levels["sl_pct"]
+
+    rr_min = 2.0
+    sl_max = 3.0 if symbol_type == "MAJOR" else 5.0
+
+    if rr < rr_min:
+        return False, f"关卡5：盈亏比{rr}<{rr_min}，不值得做"
+
+    if sl_pct > sl_max:
+        return False, f"关卡5：止损{sl_pct}%>{sl_max}%，风险太大"
+
+    # 五关全过
+    return True, "通过"
+
+================================================================
+## hunter.py
+================================================================
+
+"""
+信号生成主逻辑
+主流：EMA回踩策略（多空都做）
+山寨：爆拉/暴涨死亡回调（量+费率驱动）
+"""
+
+import ta
+import time
+import logging
+from datetime import datetime, date
+from data import get_df, get_funding, get_24h_change, get_alt_symbols
+from structure import get_ema, get_atr, calc_levels
+from filter import is_high_confidence
+from notifier import send_major, send_alt
+from config import *
+
+log = logging.getLogger(__name__)
+
+# ══════════════════════════════════════
+# 状态管理
+# ══════════════════════════════════════
+_cooldown  = {}   # {symbol_direction: datetime}
+_day_count = {"date": None, "major": 0, "alt": 0}
+
+
+def reset_daily():
+    today = date.today()
+    if _day_count["date"] != today:
+        _day_count.update({"date": today, "major": 0, "alt": 0})
+        log.info("新的一天，计数重置")
+
+
+def in_cooldown(symbol, direction, hours):
+    key  = f"{symbol}_{direction}"
+    last = _cooldown.get(key)
+    if not last:
+        return False
+    return (datetime.now() - last).total_seconds() / 3600 < hours
+
+
+def mark_sent(symbol, direction):
+    _cooldown[f"{symbol}_{direction}"] = datetime.now()
+
+
+# ══════════════════════════════════════
+# 主流信号：EMA20回踩
+# ══════════════════════════════════════
+
+def scan_major(symbol):
+    """
+    4H+1H趋势确认
+    1H价格回踩到EMA20附近（1%以内）
+    最后一根K线收阳/收阴确认
+    → 计算结构点位 → 五关过滤 → 推送
+    """
+    df = get_df(symbol, "1h", 100)
+    if df is None or len(df) < 55:
+        return
+
+    ema20 = get_ema(df, 20)
+    ema50 = get_ema(df, 50)
+    atr   = get_atr(df)
+    last  = df.iloc[-1]
+    price = last["close"]
+
+    e20 = ema20.iloc[-1]
+    e50 = ema50.iloc[-1]
+
+    uptrend   = e20 > e50
+    downtrend = e20 < e50
+
+    # 回踩到EMA20（1%以内）
+    dist = abs(price - e20) / e20
+    if dist > 0.01:
+        return
+
+    # K线实体确认
+    body = abs(last["close"] - last["open"])
+    if body < atr * 0.3:
+        return
+
+    bullish = last["close"] > last["open"]
+    bearish = last["close"] < last["open"]
+
+    direction = None
+    if uptrend and bullish:
+        direction = "LONG"
+    elif downtrend and bearish:
+        direction = "SHORT"
+    else:
+        return
+
+    # 冷却检查
+    if in_cooldown(symbol, direction, COOLDOWN_MAJOR_H):
+        return
+
+    # 每日上限
+    if _day_count["major"] >= MAX_MAJOR_DAY:
+        return
+
+    # 计算结构点位
+    levels = calc_levels(df, direction)
+    if levels is None:
+        return
+
+    # 五关过滤
+    passed, reason = is_high_confidence(
+        symbol, direction, levels, "MAJOR"
+    )
+    if not passed:
+        log.info(f"[{symbol}] 主流信号丢弃：{reason}")
+        return
+
+    # 推送
+    send_major(symbol, direction, levels, e20, e50, dist)
+    mark_sent(symbol, direction)
+    _day_count["major"] += 1
+    log.info(f"✅ 主流推送：{symbol} {direction}")
+
+
+# ══════════════════════════════════════
+# 山寨信号：量能+费率驱动
+# ══════════════════════════════════════
+
+def scan_alt(symbol, rank_info):
+    """
+    做多：量比>5倍 + 资金费极端负 → 触发≥2个
+    做空：24H涨>50% + 量萎缩 + 资金费极高 → 三个全中
+    → 计算结构点位 → 五关过滤 → 推送
+    """
+    df = get_df(symbol, "1h", 25)
+    if df is None or len(df) < 22:
+        return
+
+    last    = df.iloc[-1]
+    price   = last["close"]
+    vol_now = last["volume"]
+    vol_avg = df["volume"].iloc[-21:-1].mean()
+    ratio   = vol_now / vol_avg if vol_avg > 0 else 0
+    fr      = get_funding(symbol)
+    change  = get_24h_change(symbol)
+
+    long_signals  = []
+    short_signals = []
+
+    # ── 做多条件 ──────────────────────────
+    if ratio >= ALT_VOL_RATIO and last["close"] > last["open"]:
+        long_signals.append(f"📊 量比{ratio:.1f}x爆量收阳")
+
+    if fr < ALT_FUNDING_LOW:
+        long_signals.append(f"💰 资金费{fr*100:.4f}%空头过热→轧空")
+
+    # ── 做空条件（三个全中）──────────────
+    if (change > ALT_SURGE_MIN and
+            ratio < ALT_VOL_SHRINK and
+            fr > ALT_FUNDING_HIGH):
+        short_signals.append(f"📉 24H涨{change*100:.0f}%后量能萎缩")
+        short_signals.append(f"💸 资金费+{fr*100:.4f}%多头严重过热")
+
+    # ── 决策 ──────────────────────────────
+    if len(long_signals) >= 2:
+        direction = "LONG"
+        signals   = long_signals
+    elif len(short_signals) == 2:
+        direction = "SHORT"
+        signals   = short_signals
+    else:
+        return
+
+    # 冷却检查
+    if in_cooldown(symbol, direction, COOLDOWN_ALT_H):
+        return
+
+    # 每日上限
+    if _day_count["alt"] >= MAX_ALT_DAY:
+        return
+
+    # 计算结构点位
+    df_levels = get_df(symbol, "1h", 100)
+    if df_levels is None:
+        return
+    levels = calc_levels(df_levels, direction)
+    if levels is None:
+        return
+
+    # 五关过滤
+    passed, reason = is_high_confidence(
+        symbol, direction, levels, "ALT"
+    )
+    if not passed:
+        log.info(f"[{symbol}] 山寨信号丢弃：{reason}")
+        return
+
+    # 推送
+    send_alt(symbol, direction, levels, signals, change, rank_info)
+    mark_sent(symbol, direction)
+    _day_count["alt"] += 1
+    log.info(f"✅ 山寨推送：{symbol} {direction}")
+
+
+# ══════════════════════════════════════
+# 主扫描入口
+# ══════════════════════════════════════
+
+def scan_all():
+    reset_daily()
+    log.info(f"{'─'*45}")
+    log.info(
+        f"扫描开始 {datetime.now().strftime('%H:%M:%S')} | "
+        f"今日主流{_day_count['major']}个 "
+        f"山寨{_day_count['alt']}个"
+    )
+
+    # 主流扫描
+    for symbol in MAJOR_SYMBOLS:
+        try:
+            scan_major(symbol)
+        except Exception as e:
+            log.error(f"[{symbol}] 主流扫描异常: {e}")
+        time.sleep(1)
+
+    # 动态获取山寨榜单
+    alt_symbols = get_alt_symbols(ALT_TOP_N)
+
+    for i, symbol in enumerate(alt_symbols):
+        try:
+            rank_info = f"榜单第{i+1}名"
+            scan_alt(symbol, rank_info)
+        except Exception as e:
+            log.error(f"[{symbol}] 山寨扫描异常: {e}")
+        time.sleep(0.5)
+
+    log.info("本轮扫描完成")
+
+================================================================
+## notifier.py
+================================================================
+
+"""
+Telegram推送格式
+"""
+
+import requests
+import logging
+from datetime import datetime
+from config import TG_TOKEN, TG_MAJOR, TG_ALT
+
+log = logging.getLogger(__name__)
+
+
+def fmt(x):
+    """自动价格精度"""
+    if x > 1000: return f"${x:,.2f}"
+    if x > 10:   return f"${x:,.3f}"
+    return f"${x:,.5f}"
+
+
+def send(chat_id, text):
+    if not TG_TOKEN or not chat_id:
+        log.warning("Telegram未配置")
+        return
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            json={
+                "chat_id":    chat_id,
+                "text":       text,
+                "parse_mode": "HTML"
+            },
+            timeout=10
+        )
+        if r.status_code != 200:
+            log.error(f"推送失败: {r.text[:100]}")
+    except Exception as e:
+        log.error(f"推送异常: {e}")
+
+
+def send_major(symbol, direction, levels, ema20, ema50, dist):
+    emoji  = "🟢" if direction == "LONG" else "🔴"
+    dir_cn = "做多" if direction == "LONG" else "做空"
+    trend  = "上升趋势" if direction == "LONG" else "下降趋势"
+    now    = datetime.now().strftime("%m-%d %H:%M")
+
+    text = f"""{emoji} <b>{symbol}</b> {dir_cn}
+━━━━━━━━━━━━━━━━━━━
+📌 挂单价  <b>{fmt(levels['entry'])}</b>（结构位）
+🛑 止损    {fmt(levels['sl'])}
+💰 TP1     {fmt(levels['tp1'])}
+💰 TP2     {fmt(levels['tp2'])}
+💰 TP3     {fmt(levels['tp3'])}
+━━━━━━━━━━━━━━━━━━━
+📊 盈亏比   1:{levels['rr']}
+📊 止损幅度  {levels['sl_pct']}%
+⚡ 杠杆     10x
+━━━━━━━━━━━━━━━━━━━
+✅ 4H+1H+15M三周期{trend}
+✅ 回踩EMA20（{dist*100:.2f}%内）
+✅ K线实体确认
+✅ 量能放大确认
+✅ 结构支撑/阻力精准
+━━━━━━━━━━━━━━━━━━━
+🕐 {now}
+⚠️ 挂限价单等回踩，破止损立出"""
+
+    send(TG_MAJOR, text)
+
+
+def send_alt(symbol, direction, levels, signals, change, rank_info):
+    emoji  = "🚀" if direction == "LONG" else "💀"
+    dir_cn = "做多" if direction == "LONG" else "做空"
+    sig_text = "\n".join(signals)
+    now    = datetime.now().strftime("%m-%d %H:%M")
+
+    short_note = ""
+    if direction == "SHORT":
+        short_note = "\n⚠️ 做空轻仓，分批入场，快进快出"
+
+    text = f"""{emoji} <b>{symbol}</b> {dir_cn}
+━━━━━━━━━━━━━━━━━━━
+来源：{rank_info}（24H {change*100:+.1f}%）
+{sig_text}
+━━━━━━━━━━━━━━━━━━━
+📌 挂单价  <b>{fmt(levels['entry'])}</b>（结构位）
+🛑 止损    {fmt(levels['sl'])}
+💰 TP1     {fmt(levels['tp1'])}
+💰 TP2     {fmt(levels['tp2'])}
+💰 TP3     {fmt(levels['tp3'])}
+━━━━━━━━━━━━━━━━━━━
+📊 盈亏比   1:{levels['rr']}
+📊 止损幅度  {levels['sl_pct']}%
+⚡ 杠杆     3x（山寨控风险）{short_note}
+━━━━━━━━━━━━━━━━━━━
+🕐 {now}
+⚠️ 当日出场，不过夜"""
+
+    send(TG_ALT, text)
+
+================================================================
+## main.py
+================================================================
+
+import time
+import logging
+from hunter import scan_all
+from notifier import send
+from config import TG_TOKEN, TG_MAJOR, SCAN_INTERVAL_SEC
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(message)s",
+    handlers=[
+        logging.FileHandler("bot.log"),
+        logging.StreamHandler()
+    ]
+)
+
+if __name__ == "__main__":
+    send(TG_MAJOR,
+        "✅ <b>信号机器人启动</b>\n"
+        "━━━━━━━━━━━━━━━\n"
+        "主流：BTC / ETH / SOL\n"
+        "山寨：实时涨跌榜各Top15\n"
+        "周期：1H K线\n"
+        "过滤：五关85%胜率标准\n"
+        "━━━━━━━━━━━━━━━\n"
+        "宁可不做，不做错单 🎯"
+    )
+
+    while True:
+        try:
+            scan_all()
+        except Exception as e:
+            logging.error(f"主循环异常: {e}")
+        time.sleep(SCAN_INTERVAL_SEC)
+
+================================================================
+## requirements.txt
+================================================================
+
+ccxt>=4.0.0
+pandas>=2.0.0
+numpy>=1.24.0
+ta>=0.10.0
+requests>=2.31.0
+
+================================================================
+## Replit Secrets（必填）
+================================================================
+
+TELEGRAM_BOT_TOKEN=
+TG_CHAT_ID=          主频道（没有分频道时全发这里）
+
+TG_MAJOR=            主流币频道（可选）
+TG_ALT=              山寨频道（可选）
+
+BINANCE_API_KEY=     可选
+BINANCE_SECRET=      可选
+
+================================================================
+## 启动
+================================================================
+
+pip install -r requirements.txt
+python main.py
