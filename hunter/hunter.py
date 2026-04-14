@@ -250,7 +250,8 @@ def scan_alt(symbol: str, change: float, rank_info: str):
         return
 
     # 推送（两条消息）
-    send_alt(symbol, direction, levels, detail, signals, change, rank_info, fr)
+    send_alt(symbol, direction, levels, detail, signals, change, rank_info, fr,
+             vol_ratio=ratio)
     _tracker.save_signal(symbol, direction, levels,
                          reason=f"山寨{'做多爆量' if direction=='LONG' else '做空暴涨'}")
     _stats["signals"] += 1

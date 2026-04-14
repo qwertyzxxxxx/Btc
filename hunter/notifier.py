@@ -63,11 +63,54 @@ def send(chat_id: str, text: str):
 
 
 # ══════════════════════════════════════
+# 仓位评分
+# ══════════════════════════════════════
+
+def _calc_score(vol_ratio: float, funding: float,
+                rr: float, sl_pct: float) -> int:
+    """
+    量比 / 资金费 / 盈亏比 / 止损 / 五关全过 → 0~12分
+    只有通过五关才会调到这里，所以五关分固定+2
+    """
+    score = 0
+    # 量比
+    if vol_ratio > 10:      score += 3
+    elif vol_ratio >= 5:    score += 2
+    elif vol_ratio >= 3:    score += 1
+    # 资金费（做多方向负资金费有利）
+    if funding < -0.001:    score += 2   # < -0.1%
+    elif funding < -0.0005: score += 1   # < -0.05%
+    # 盈亏比
+    if rr > 3.0:            score += 2
+    elif rr >= 2.0:         score += 1
+    # 止损幅度
+    sl = float(sl_pct)
+    if sl < 2.0:            score += 2
+    elif sl <= 3.0:         score += 1
+    # 五关全过（能走到这里必然全过）
+    score += 2
+    return score
+
+
+def _position_hint(score: int) -> str:
+    """根据评分输出仓位建议行"""
+    if score >= 10:
+        return f"💼 仓位建议：💎 重仓机会 30%（评分{score}/12）"
+    elif score >= 7:
+        return f"💼 仓位建议：🟢 标准信号 15%（评分{score}/12）"
+    elif score >= 4:
+        return f"💼 仓位建议：🟡 轻仓试探 5%（评分{score}/12）"
+    else:
+        return f"💼 仓位建议：🔴 仅供参考 建议观望（评分{score}/12）"
+
+
+# ══════════════════════════════════════
 # 大白话消息生成
 # ══════════════════════════════════════
 
 def _plain_major(symbol: str, direction: str, levels: dict,
-                 dist: float) -> str:
+                 dist: float, vol_ratio: float = 0.0,
+                 funding: float = 0.0) -> str:
     """主流币大白话版"""
     coin = symbol.replace("USDT", "")
     dir_cn = "做多" if direction == "LONG" else "做空"
@@ -94,6 +137,7 @@ def _plain_major(symbol: str, direction: str, levels: dict,
         tp_note    = "💡 到TP1先平一半，TP2减半，TP3留小仓吃大肉"
         op_tip     = "挂限价单等反弹，破止损立出，不要追空"
 
+    score = _calc_score(vol_ratio, funding, float(levels['rr']), float(levels['sl_pct']))
     now = datetime.now().strftime("%m-%d %H:%M")
     return (
         f"{emoji} <b>{symbol} {dir_cn}</b>（大白话版）\n"
@@ -110,6 +154,7 @@ def _plain_major(symbol: str, direction: str, levels: dict,
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"✅ 赢的空间是亏的 <b>{levels['rr']}倍</b>，值得做\n"
         f"⚡ 建议杠杆：<b>10倍</b>\n"
+        f"{_position_hint(score)}\n"
         f"{tp_note}\n"
         f"📢 {op_tip}\n"
         f"🕐 {now}"
@@ -118,7 +163,8 @@ def _plain_major(symbol: str, direction: str, levels: dict,
 
 def _plain_alt(symbol: str, direction: str, levels: dict,
                signals: list[str], change: float,
-               rank_info: str, funding: float) -> str:
+               rank_info: str, funding: float,
+               vol_ratio: float = 0.0) -> str:
     """山寨币大白话版"""
     coin = symbol.replace("USDT", "")
     dir_cn = "做多" if direction == "LONG" else "做空"
@@ -145,6 +191,7 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
             f"风险稍高，建议减半仓位"
         )
 
+    score = _calc_score(vol_ratio, funding, float(levels['rr']), float(levels['sl_pct']))
     now = datetime.now().strftime("%m-%d %H:%M")
     return (
         f"{emoji} <b>{symbol} {dir_cn}</b>（大白话版）\n"
@@ -161,6 +208,7 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"✅ 赢的空间是亏的 <b>{levels['rr']}倍</b>\n"
         f"⚡ 建议杠杆：<b>3倍</b>（山寨风险大，轻仓！）\n"
+        f"{_position_hint(score)}\n"
         f"⚠️ {op_tip}"
         f"{funding_warn}\n"
         f"🕐 {now}"
@@ -285,14 +333,17 @@ def send_major(symbol: str, direction: str, levels: dict,
     """
     if _is_duplicate(symbol, direction):
         return
+    vol_ratio = float(detail.get('vol_ratio', 0) or 0)
     chat = TG_MAJOR
-    send(chat, _plain_major(symbol, direction, levels, dist))
+    send(chat, _plain_major(symbol, direction, levels, dist,
+                             vol_ratio=vol_ratio, funding=0.0))
     send(chat, _tech_major(symbol, direction, levels, detail, dist))
 
 
 def send_alt(symbol: str, direction: str, levels: dict,
              detail: dict, signals: list[str],
-             change: float, rank_info: str, funding: float):
+             change: float, rank_info: str, funding: float,
+             vol_ratio: float = 0.0):
     """
     山寨信号推送（发两条）
     第一条：大白话，普通人能看懂
@@ -301,5 +352,6 @@ def send_alt(symbol: str, direction: str, levels: dict,
     if _is_duplicate(symbol, direction):
         return
     chat = TG_ALT
-    send(chat, _plain_alt(symbol, direction, levels, signals, change, rank_info, funding))
+    send(chat, _plain_alt(symbol, direction, levels, signals, change, rank_info,
+                           funding, vol_ratio=vol_ratio))
     send(chat, _tech_alt(symbol, direction, levels, detail, signals, change, rank_info, funding))
