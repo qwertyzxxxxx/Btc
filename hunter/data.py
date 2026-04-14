@@ -11,13 +11,20 @@ from config import BINANCE_API_KEY, BINANCE_SECRET, PROXY, MAJOR_SYMBOLS
 log = logging.getLogger(__name__)
 
 # 初始化币安合约交易所（U本位永续）
-exchange = ccxt.binance({
-    "apiKey":  BINANCE_API_KEY,
-    "secret":  BINANCE_SECRET,
-    "options": {"defaultType": "future"},
-    "proxies": PROXY,
+# 使用 binanceusdm 直接走 fapi.binance.com，避免 ccxt 加载现货市场
+# K线、行情、资金费率全是公开接口，不需要 API Key
+_exch_cfg: dict = {
     "enableRateLimit": True,
-})
+    "options": {"defaultType": "future"},
+}
+if PROXY:
+    _exch_cfg["proxies"] = PROXY
+
+# 优先用 binanceusdm（合约专用），兼容回退到 binance+future
+try:
+    exchange = ccxt.binanceusdm(_exch_cfg)   # type: ignore[attr-defined]
+except AttributeError:
+    exchange = ccxt.binance(_exch_cfg)
 
 
 def _sym_to_ccxt(symbol: str) -> str:
