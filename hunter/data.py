@@ -2,6 +2,7 @@
 data.py — 所有数据获取集中在这里
 其他模块只调用这里的函数，不直接碰交易所API
 """
+import time
 import ccxt
 import pandas as pd
 import logging
@@ -27,6 +28,11 @@ except AttributeError:
     exchange = ccxt.binance(_exch_cfg)
 
 
+# ── K线本地缓存（5分钟内复用同币同周期数据，大幅减少流量）──
+_kline_cache: dict[str, tuple[pd.DataFrame, float]] = {}
+_KLINE_CACHE_TTL = 300   # 秒，扫描间隔10分钟，缓存5分钟内数据可复用
+
+
 def _sym_to_ccxt(symbol: str) -> str:
     """BTCUSDT → BTC/USDT（ccxt永续合约格式）"""
     base = symbol.replace("USDT", "")
@@ -43,14 +49,27 @@ def get_df(symbol: str, timeframe: str, limit: int) -> pd.DataFrame | None:
     """
     获取K线DataFrame
     返回列：ts / open / high / low / close / volume
+    5分钟内同币同周期命中缓存直接返回（节省流量）
     """
+    cache_key = f"{symbol}_{timeframe}"
+    now = time.time()
+
+    # 命中缓存
+    if cache_key in _kline_cache:
+        cached_df, cached_ts = _kline_cache[cache_key]
+        if now - cached_ts < _KLINE_CACHE_TTL:
+            log.debug(f"[{symbol}] {timeframe}缓存命中，剩余{int(_KLINE_CACHE_TTL-(now-cached_ts))}s")
+            return cached_df
+
+    # 实际请求
     try:
-        data = exchange.fetch_ohlcv(_sym_to_ccxt(symbol), timeframe, limit=limit)
-        if not data:
+        raw = exchange.fetch_ohlcv(_sym_to_ccxt(symbol), timeframe, limit=limit)
+        if not raw:
             return None
-        df = pd.DataFrame(data, columns=["ts", "open", "high", "low", "close", "volume"])
+        df = pd.DataFrame(raw, columns=["ts", "open", "high", "low", "close", "volume"])
         df = df.astype({"open": float, "high": float, "low": float,
                         "close": float, "volume": float})
+        _kline_cache[cache_key] = (df, now)   # 写入缓存
         return df
     except Exception as e:
         log.error(f"[{symbol}] {timeframe}K线获取失败: {e}")
