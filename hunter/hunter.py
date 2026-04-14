@@ -8,6 +8,8 @@ import time
 import logging
 from datetime import datetime, date
 
+import tracker as _tracker
+
 from data      import get_df, get_funding, get_24h_change, get_alt_symbols
 from structure import get_ema, get_atr, calc_levels
 from filter    import is_high_confidence
@@ -28,6 +30,17 @@ log = logging.getLogger(__name__)
 # ══════════════════════════════════════
 _cooldown:  dict[str, datetime] = {}
 _day_count: dict                = {"date": None, "major": 0, "alt": 0}
+
+# 心跳统计（每4小时由main.py读取并重置）
+_stats: dict[str, int] = {"signals": 0, "discards": 0}
+
+
+def get_and_reset_stats() -> dict[str, int]:
+    """获取过去4小时的推送/丢弃统计，并重置计数"""
+    result = dict(_stats)
+    _stats["signals"]  = 0
+    _stats["discards"] = 0
+    return result
 
 
 def _reset_daily():
@@ -122,10 +135,13 @@ def scan_major(symbol: str):
     passed, reason, detail = is_high_confidence(symbol, direction, levels, "MAJOR")
     if not passed:
         log.info(f"[{symbol}] 主流信号丢弃：{reason}")
+        _stats["discards"] += 1
         return
 
     # 推送（两条消息）
     send_major(symbol, direction, levels, detail, dist)
+    _tracker.save_signal(symbol, direction, levels, reason="主流EMA20回踩")
+    _stats["signals"] += 1
     _mark_sent(symbol, direction)
     _day_count["major"] += 1
     log.info(f"✅ 主流推送：{symbol} {direction}  盈亏比1:{levels['rr']}  止损{levels['sl_pct']}%")
@@ -230,10 +246,14 @@ def scan_alt(symbol: str, change: float, rank_info: str):
     passed, reason, detail = is_high_confidence(symbol, direction, levels, "ALT")
     if not passed:
         log.info(f"[{symbol}] 山寨信号丢弃：{reason}")
+        _stats["discards"] += 1
         return
 
     # 推送（两条消息）
     send_alt(symbol, direction, levels, detail, signals, change, rank_info, fr)
+    _tracker.save_signal(symbol, direction, levels,
+                         reason=f"山寨{'做多爆量' if direction=='LONG' else '做空暴涨'}")
+    _stats["signals"] += 1
     _mark_sent(symbol, direction)
     _day_count["alt"] += 1
     log.info(f"✅ 山寨推送：{symbol} {direction}  盈亏比1:{levels['rr']}  止损{levels['sl_pct']}%")
