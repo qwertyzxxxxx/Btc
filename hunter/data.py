@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 # K线、行情、资金费率全是公开接口，不需要 API Key
 _exch_cfg: dict = {
     "enableRateLimit": True,
+    "timeout": 15000,           # 每次请求超时15秒
     "options": {"defaultType": "future"},
 }
 if PROXY:
@@ -31,6 +32,9 @@ except AttributeError:
 # ── K线本地缓存（5分钟内复用同币同周期数据，大幅减少流量）──
 _kline_cache: dict[str, tuple[pd.DataFrame, float]] = {}
 _KLINE_CACHE_TTL = 300   # 秒，扫描间隔10分钟，缓存5分钟内数据可复用
+
+_RETRY_TIMES   = 3
+_RETRY_WAIT    = 5   # 秒
 
 
 def _sym_to_ccxt(symbol: str) -> str:
@@ -61,40 +65,56 @@ def get_df(symbol: str, timeframe: str, limit: int) -> pd.DataFrame | None:
             log.debug(f"[{symbol}] {timeframe}缓存命中，剩余{int(_KLINE_CACHE_TTL-(now-cached_ts))}s")
             return cached_df
 
-    # 实际请求
-    try:
-        raw = exchange.fetch_ohlcv(_sym_to_ccxt(symbol), timeframe, limit=limit)
-        if not raw:
-            return None
-        df = pd.DataFrame(raw, columns=["ts", "open", "high", "low", "close", "volume"])
-        df = df.astype({"open": float, "high": float, "low": float,
-                        "close": float, "volume": float})
-        _kline_cache[cache_key] = (df, now)   # 写入缓存
-        return df
-    except Exception as e:
-        log.error(f"[{symbol}] {timeframe}K线获取失败: {e}")
-        return None
+    # 带重试的实际请求
+    for attempt in range(_RETRY_TIMES):
+        try:
+            raw = exchange.fetch_ohlcv(_sym_to_ccxt(symbol), timeframe, limit=limit)
+            if not raw:
+                return None
+            df = pd.DataFrame(raw, columns=["ts", "open", "high", "low", "close", "volume"])
+            df = df.astype({"open": float, "high": float, "low": float,
+                            "close": float, "volume": float})
+            _kline_cache[cache_key] = (df, now)   # 写入缓存
+            return df
+        except Exception as e:
+            if attempt < _RETRY_TIMES - 1:
+                log.debug(f"[{symbol}] {timeframe}K线第{attempt+1}次失败，5秒后重试: {e}")
+                time.sleep(_RETRY_WAIT)
+            else:
+                log.error(f"[{symbol}] {timeframe}K线获取失败（三次重试耗尽）: {e}")
+                return None
+    return None
 
 
 def get_funding(symbol: str) -> float:
     """获取当前资金费率（返回小数，如 0.0001 = 0.01%）"""
-    try:
-        info = exchange.fetch_funding_rate(_sym_to_perp(symbol))
-        return float(info.get("fundingRate", 0) or 0)
-    except Exception as e:
-        log.debug(f"[{symbol}] 资金费率获取失败: {e}")
-        return 0.0
+    for attempt in range(_RETRY_TIMES):
+        try:
+            info = exchange.fetch_funding_rate(_sym_to_perp(symbol))
+            return float(info.get("fundingRate", 0) or 0)
+        except Exception as e:
+            if attempt < _RETRY_TIMES - 1:
+                time.sleep(_RETRY_WAIT)
+            else:
+                log.debug(f"[{symbol}] 资金费率获取失败（三次重试耗尽）: {e}")
+                return 0.0
+    return 0.0
 
 
 def get_24h_change(symbol: str) -> float:
     """获取24H涨跌幅（返回小数，如 0.15 = 15%）"""
-    try:
-        ticker = exchange.fetch_ticker(_sym_to_ccxt(symbol))
-        pct = ticker.get("percentage")
-        return float(pct or 0) / 100
-    except Exception as e:
-        log.debug(f"[{symbol}] 24H涨跌幅获取失败: {e}")
-        return 0.0
+    for attempt in range(_RETRY_TIMES):
+        try:
+            ticker = exchange.fetch_ticker(_sym_to_ccxt(symbol))
+            pct = ticker.get("percentage")
+            return float(pct or 0) / 100
+        except Exception as e:
+            if attempt < _RETRY_TIMES - 1:
+                time.sleep(_RETRY_WAIT)
+            else:
+                log.debug(f"[{symbol}] 24H涨跌幅获取失败（三次重试耗尽）: {e}")
+                return 0.0
+    return 0.0
 
 
 def _pct_from_ticker(v: dict) -> float | None:
@@ -136,55 +156,61 @@ def get_alt_symbols(top_n: int = 15) -> list[tuple[str, float, int]]:
       BTC/USDT       (现货/简化)
       BTC/USDT:USDT  (永续合约标准格式)
     """
-    try:
-        tickers = exchange.fetch_tickers()
+    for attempt in range(_RETRY_TIMES):
+        try:
+            tickers = exchange.fetch_tickers()
 
-        def to_symbol(k: str) -> str:
-            """BTC/USDT 或 BTC/USDT:USDT  →  BTCUSDT"""
-            base = k.split("/")[0]
-            return f"{base}USDT"
+            def to_symbol(k: str) -> str:
+                """BTC/USDT 或 BTC/USDT:USDT  →  BTCUSDT"""
+                base = k.split("/")[0]
+                return f"{base}USDT"
 
-        # 接受含 /USDT 的所有 key（含 :USDT 后缀的合约）
-        usdt_tickers: list[tuple[str, float]] = []
-        for k, v in tickers.items():
-            if "/USDT" not in k:
-                continue
-            pct = _pct_from_ticker(v)
-            if pct is None:
-                continue
-            usdt_tickers.append((k, pct))
+            # 接受含 /USDT 的所有 key（含 :USDT 后缀的合约）
+            usdt_tickers: list[tuple[str, float]] = []
+            for k, v in tickers.items():
+                if "/USDT" not in k:
+                    continue
+                pct = _pct_from_ticker(v)
+                if pct is None:
+                    continue
+                usdt_tickers.append((k, pct))
 
-        exclude = set(MAJOR_SYMBOLS)
-        sorted_all = sorted(usdt_tickers, key=lambda x: x[1], reverse=True)
+            exclude = set(MAJOR_SYMBOLS)
+            sorted_all = sorted(usdt_tickers, key=lambda x: x[1], reverse=True)
 
-        gainers: list[tuple[str, float, int]] = []
-        losers:  list[tuple[str, float, int]] = []
+            gainers: list[tuple[str, float, int]] = []
+            losers:  list[tuple[str, float, int]] = []
 
-        for k, pct in sorted_all:
-            sym = to_symbol(k)
-            if sym in exclude:
-                continue
-            if len(gainers) < top_n:
-                gainers.append((sym, pct, len(gainers) + 1))
+            for k, pct in sorted_all:
+                sym = to_symbol(k)
+                if sym in exclude:
+                    continue
+                if len(gainers) < top_n:
+                    gainers.append((sym, pct, len(gainers) + 1))
 
-        for k, pct in reversed(sorted_all):
-            sym = to_symbol(k)
-            if sym in exclude:
-                continue
-            if len(losers) < top_n:
-                losers.append((sym, pct, -(len(losers) + 1)))
+            for k, pct in reversed(sorted_all):
+                sym = to_symbol(k)
+                if sym in exclude:
+                    continue
+                if len(losers) < top_n:
+                    losers.append((sym, pct, -(len(losers) + 1)))
 
-        # 去重（涨榜优先保留rank）
-        seen:   set[str] = set()
-        result: list[tuple[str, float, int]] = []
-        for sym, chg, rank in gainers + losers:
-            if sym not in seen:
-                seen.add(sym)
-                result.append((sym, chg, rank))
+            # 去重（涨榜优先保留rank）
+            seen:   set[str] = set()
+            result: list[tuple[str, float, int]] = []
+            for sym, chg, rank in gainers + losers:
+                if sym not in seen:
+                    seen.add(sym)
+                    result.append((sym, chg, rank))
 
-        log.info(f"山寨榜单：涨榜{len(gainers)}个 跌榜{len(losers)}个 合并{len(result)}个")
-        return result
+            log.info(f"山寨榜单：涨榜{len(gainers)}个 跌榜{len(losers)}个 合并{len(result)}个")
+            return result
 
-    except Exception as e:
-        log.error(f"获取涨跌榜失败: {e}")
-        return []
+        except Exception as e:
+            if attempt < _RETRY_TIMES - 1:
+                log.debug(f"获取涨跌榜第{attempt+1}次失败，5秒后重试: {e}")
+                time.sleep(_RETRY_WAIT)
+            else:
+                log.error(f"获取涨跌榜失败（三次重试耗尽）: {e}")
+                return []
+    return []

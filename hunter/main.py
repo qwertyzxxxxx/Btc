@@ -74,12 +74,22 @@ def _bjt_now() -> datetime:
 def _hb_slot(now: datetime) -> int:
     return now.hour // 4
 
+def _next_hb_str(now: datetime) -> str:
+    """计算下一个4小时整点的北京时间字符串"""
+    next_hour = (_hb_slot(now) + 1) * 4
+    if next_hour >= 24:
+        next_dt = (now + timedelta(days=1)).replace(
+            hour=0, minute=0, second=0, microsecond=0)
+    else:
+        next_dt = now.replace(hour=next_hour, minute=0, second=0, microsecond=0)
+    return next_dt.strftime("%m-%d %H:%M")
+
 # ══════════════════════════════════════
 # 运行状态（模块级）
 # ══════════════════════════════════════
 _start_time:      datetime | None = None
 _scan_count:      int             = 0
-_last_hb_slot:    int             = -1    # -1 = 未发过，防止启动时立刻推
+_last_hb_slot:    int             = -1
 _last_daily_date: date | None     = None
 _last_scan_time:  datetime | None = None
 
@@ -172,26 +182,24 @@ def main():
     _signal.signal(_signal.SIGINT,  _handle_signal)
 
     _start_time   = _bjt_now()
-    _last_hb_slot = _hb_slot(_start_time)   # 避免启动后立刻推心跳
+    _last_hb_slot = -1   # 让下一个4小时整点正常触发心跳
 
     log.info("=" * 55)
     log.info("信号猎手启动")
     log.info(f"扫描间隔：{SCAN_INTERVAL_SEC}秒")
     log.info("=" * 55)
 
+    now_str      = _start_time.strftime("%m-%d %H:%M")
+    next_hb_str  = _next_hb_str(_start_time)
+
     send(
         TG_MAJOR,
-        "✅ <b>信号猎手启动</b>\n"
-        "━━━━━━━━━━━━━━━━━━━\n"
-        "主流：BTC / ETH / SOL\n"
-        "山寨：实时涨跌榜各Top15\n"
-        "周期：4H+1H+15M三周期共振\n"
-        "过滤：五关85%胜率标准\n"
-        "推送：大白话版 + 后端技术版\n"
-        "心跳：每4小时汇报一次运行状态\n"
-        "日报：每天20:00（北京时间）复盘\n"
-        "━━━━━━━━━━━━━━━━━━━\n"
-        "🎯 宁可不做，不做错单"
+        f"✅ <b>信号猎手上线</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"启动时间：{now_str}\n"
+        f"下次心跳：{next_hb_str}\n"
+        f"━━━━━━━━━━━━━━━━━━━\n"
+        f"监控中：BTC / ETH / SOL + 山寨榜30个"
     )
 
     # 主循环
@@ -215,4 +223,24 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    while True:
+        try:
+            main()
+        except SystemExit:
+            # 正常退出（锁冲突 / SIGTERM / SIGINT）
+            break
+        except Exception as e:
+            log.error(f"[守护] 主进程崩溃: {e}")
+            log.error("[守护] 5秒后自动重启...")
+            try:
+                send(
+                    TG_MAJOR,
+                    f"⚠️ <b>机器人异常重启</b>\n"
+                    f"━━━━━━━━━━━━━━━\n"
+                    f"原因：{str(e)[:120]}\n"
+                    f"5秒后自动恢复..."
+                )
+            except Exception:
+                pass
+            _release_lock()
+            time.sleep(5)
