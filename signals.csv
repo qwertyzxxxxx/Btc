@@ -1,1 +1,2 @@
 id,time,symbol,direction,entry,sl,tp1,tp2,tp3,rr,reason,status
+c115831f,2026-04-15 22:59,ETHUSDT,LONG,2310.9300,2301.2080,2332.7600,2337.1900,2340.0000,2.25,主流EMA20回踩,PENDING
