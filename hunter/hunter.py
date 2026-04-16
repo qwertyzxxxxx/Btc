@@ -1,7 +1,9 @@
 """
 hunter.py — 信号生成主逻辑
 主流：EMA20回踩策略（多空都做）
-山寨：爆拉做多 / 暴涨顶部做空（量能+资金费驱动）
+山寨：
+  模式一：爆发第一波做多（量爆+阳线+早期+资金费未过热）
+  模式二：暴涨后做空（暴涨+量缩+资金费过热+长上影线）
 """
 import ta
 import time
@@ -10,8 +12,8 @@ from datetime import datetime, date
 
 import tracker as _tracker
 
-from data      import get_df, get_funding, get_24h_change, get_alt_symbols
-from structure import get_ema, get_atr, calc_levels
+from data      import get_df, get_funding, get_alt_symbols
+from structure import get_ema, get_atr, find_swings
 from filter    import is_high_confidence
 from notifier  import send_major, send_alt
 from config    import (
@@ -19,8 +21,9 @@ from config    import (
     MAJOR_LEVERAGE, ALT_LEVERAGE,
     COOLDOWN_MAJOR_H, COOLDOWN_ALT_H,
     MAX_MAJOR_DAY, MAX_ALT_DAY,
-    ALT_VOL_RATIO, ALT_FUNDING_LOW,
-    ALT_SURGE_MIN, ALT_VOL_SHRINK, ALT_FUNDING_HIGH,
+    ALT_M1_VOL_MIN, ALT_M1_CHANGE_MAX, ALT_M1_FUND_MAX,
+    ALT_M2_CHANGE_MIN, ALT_M2_VOL_MAX, ALT_M2_FUND_MIN, ALT_M2_SHADOW_RATIO,
+    ALT_RR_MIN,
 )
 
 log = logging.getLogger(__name__)
@@ -44,7 +47,6 @@ def get_and_reset_stats() -> dict[str, int]:
 
 
 def _reset_daily():
-    """每天零点重置计数"""
     today = date.today()
     if _day_count["date"] != today:
         _day_count.update({"date": today, "major": 0, "alt": 0})
@@ -52,7 +54,6 @@ def _reset_daily():
 
 
 def _in_cooldown(symbol: str, direction: str, hours: float) -> bool:
-    """检查该币种该方向是否在冷却期内"""
     key  = f"{symbol}_{direction}"
     last = _cooldown.get(key)
     if not last:
@@ -61,7 +62,6 @@ def _in_cooldown(symbol: str, direction: str, hours: float) -> bool:
 
 
 def _mark_sent(symbol: str, direction: str):
-    """记录推送时间，用于冷却管理"""
     _cooldown[f"{symbol}_{direction}"] = datetime.now()
 
 
@@ -106,7 +106,6 @@ def scan_major(symbol: str):
     bullish = float(last["close"]) > float(last["open"])
     bearish = float(last["close"]) < float(last["open"])
 
-    # 综合判断方向
     direction = None
     if uptrend and bullish:
         direction = "LONG"
@@ -115,30 +114,26 @@ def scan_major(symbol: str):
     else:
         return
 
-    # 冷却检查
     if _in_cooldown(symbol, direction, COOLDOWN_MAJOR_H):
         log.debug(f"[{symbol}] {direction} 冷却中，跳过")
         return
 
-    # 每日上限
     if _day_count["major"] >= MAX_MAJOR_DAY:
         log.debug(f"[主流] 今日已达上限({MAX_MAJOR_DAY}个)")
         return
 
-    # 计算结构点位（用1H K线）
+    from structure import calc_levels
     levels = calc_levels(df, direction)
     if levels is None:
         log.debug(f"[{symbol}] 结构点位计算失败（摆动点不足）")
         return
 
-    # 五关过滤
     passed, reason, detail = is_high_confidence(symbol, direction, levels, "MAJOR")
     if not passed:
         log.info(f"[{symbol}] 主流信号丢弃：{reason}")
         _stats["discards"] += 1
         return
 
-    # 推送（两条消息）
     send_major(symbol, direction, levels, detail, dist)
     _tracker.save_signal(symbol, direction, levels, reason="主流EMA20回踩")
     _stats["signals"] += 1
@@ -148,21 +143,46 @@ def scan_major(symbol: str):
 
 
 # ══════════════════════════════════════
-# 山寨信号：量能+资金费驱动
+# 山寨辅助：上影线检测
+# ══════════════════════════════════════
+
+def _has_upper_shadow(df, n: int = 3, ratio: float = None) -> bool:
+    """
+    最近 n 根已完成K线，至少有1根上影线长度 > 实体长度 × ratio
+    上影线 = high - max(open, close)
+    """
+    if ratio is None:
+        ratio = ALT_M2_SHADOW_RATIO
+    recent = df.iloc[-(n + 1):-1]   # 不含正在形成中的K线
+    for _, row in recent.iterrows():
+        o = float(row["open"])
+        c = float(row["close"])
+        h = float(row["high"])
+        body         = abs(c - o)
+        upper_shadow = h - max(o, c)
+        if body > 0 and upper_shadow > body * ratio:
+            return True
+    return False
+
+
+# ══════════════════════════════════════
+# 山寨信号：两种模式
 # ══════════════════════════════════════
 
 def scan_alt(symbol: str, change: float, rank_info: str):
     """
-    做多（满足≥2个）：
-      - 量比 ≥ 5倍 且 K线收阳
-      - 资金费 < -0.05%（空头严重过热，等轧空）
+    模式一（爆发第一波做多）— 全部满足才触发：
+      量比>8 + 当前K线收阳 + 24H涨幅<30% + 资金费<+0.05%
+      入场：市价入场（当前收盘价）
+      止损：当前K线最低点 - ATR*0.3
+      止盈：TP1=+20%，TP2=+35%，TP3=+50%
 
-    做空（三个必须全中）：
-      - 24H涨幅 > 50%（涨太多了）
-      - 当前量 < 均量60%（量在萎缩，无力继续）
-      - 资金费 > +0.10%（多头严重过热，等回调）
-
-    → 计算结构点位 → 五关过滤 → 推两条Telegram消息
+    模式二（暴涨后做空）— 全部满足才触发：
+      24H涨>100% + 量比<0.5 + 资金费>+0.08% + 最近3根1H有长上影线
+      触发条件：等第一根收阴的1H K线收盘
+      入场：当前K线收盘价（已确认收阴）
+      止损：最近摆动高点 + ATR*0.3
+      止盈：TP1=-25%，TP2=-40%，TP3=-50%
     """
     df = get_df(symbol, "1h", 25)
     if df is None or len(df) < 22:
@@ -173,95 +193,157 @@ def scan_alt(symbol: str, change: float, rank_info: str):
     vol_avg = float(df["volume"].iloc[-21:-1].mean())
     ratio   = vol_now / vol_avg if vol_avg > 0 else 0
     fr      = get_funding(symbol)
+    price   = float(last["close"])
+    atr     = get_atr(df)
+    bullish = price > float(last["open"])
+    bearish = price < float(last["open"])
 
-    # ── 做多：A / B / C 三个独立条件，任意2个满足触发 ──────
-    # A: 量比 > 3x（不管阳阴，量爆就是主力进场）
-    # B: 当前K线收阳（价格动能确认）
-    # C: 资金费 < -0.05%（空头严重过热，轧空前兆）
-    cond_a = ratio >= ALT_VOL_RATIO
-    cond_b = float(last["close"]) > float(last["open"])
-    cond_c = fr < ALT_FUNDING_LOW
+    # ── 模式一：爆发第一波做多 ──────────────────────────────
+    m1_vol   = ratio > ALT_M1_VOL_MIN          # 量比 > 8倍
+    m1_bull  = bullish                          # 当前K线收阳
+    m1_early = change < ALT_M1_CHANGE_MAX       # 24H涨幅 < 30%
+    m1_fund  = fr < ALT_M1_FUND_MAX             # 资金费 < +0.05%
+    mode1_ok = m1_vol and m1_bull and m1_early and m1_fund
 
-    long_reasons: list[str] = []
-    if cond_a: long_reasons.append(f"📊 量比 {ratio:.1f}x 爆量进场")
-    if cond_b: long_reasons.append("🕯 K线收阳确认")
-    if cond_c: long_reasons.append(f"💰 资金费 {fr*100:.4f}% 空头过热→轧空")
+    # ── 模式二：暴涨后做空 ──────────────────────────────────
+    m2_surge  = change > ALT_M2_CHANGE_MIN          # 24H涨 > 100%
+    m2_shrink = ratio  < ALT_M2_VOL_MAX             # 量比 < 0.5
+    m2_fund   = fr     > ALT_M2_FUND_MIN            # 资金费 > +0.08%
+    m2_shadow = _has_upper_shadow(df)               # 最近3根有长上影线
+    m2_bear   = bearish                             # 当前K线收阴（等确认）
+    mode2_ok  = m2_surge and m2_shrink and m2_fund and m2_shadow and m2_bear
 
-    # ── 做空：X + Y 同时满足即触发（Z 可选加强）──────────
-    # X: 24H涨幅 > 80%（暴涨过热）
-    # Y: 量比 < 0.6（量能萎缩，无力续涨）
-    # Z: 资金费 > +0.05%（多头偏热，加速回调）
-    cond_x = change > ALT_SURGE_MIN
-    cond_y = ratio < ALT_VOL_SHRINK
-    cond_z = fr > ALT_FUNDING_HIGH
-
-    short_reasons: list[str] = []
-    if cond_x: short_reasons.append(f"📉 24H涨{change*100:.0f}% 暴涨过热")
-    if cond_y: short_reasons.append(f"📉 量能萎缩至 {ratio:.2f}x 无力续涨")
-    if cond_z: short_reasons.append(f"💸 资金费 +{fr*100:.4f}% 多头偏热")
-
-    # ── 决策 ──────────────────────────────────────
-    long_hit  = sum([cond_a, cond_b, cond_c])
-    short_hit = sum([cond_x, cond_y, cond_z])
-
-    if long_hit >= 2:
+    # ── 决策 ──────────────────────────────────────────────
+    if mode1_ok:
         direction = "LONG"
-        signals   = long_reasons
-    elif cond_x and cond_y:        # X+Y 必须同时满足（Z 可选）
+        mode      = 1
+        signals   = [
+            f"📊 量比 {ratio:.1f}x（>8x 真正爆量）",
+            f"🕯 K线收阳确认动能",
+            f"📈 24H涨幅 {change*100:.1f}%（<30% 仍在早期）",
+            f"💰 资金费 {fr*100:.4f}%（<+0.05% 多头未过热）",
+        ]
+    elif mode2_ok:
         direction = "SHORT"
-        signals   = short_reasons
+        mode      = 2
+        conds_met = sum([m2_surge, m2_shrink, m2_fund, m2_shadow])
+        signals   = [
+            f"📉 24H涨幅 {change*100:.0f}%（>100% 真正暴涨）",
+            f"📊 量比 {ratio:.2f}x（<0.5 量能明显萎缩）",
+            f"💸 资金费 +{fr*100:.4f}%（>+0.08% 多头过热在付钱）",
+            f"🕯 最近3根1H出现长上影线（实体{ALT_M2_SHADOW_RATIO}倍）",
+            f"🔴 当前K线收阴，空头确认",
+        ]
     else:
-        # 预过滤日志：显示每个条件状态
-        long_ok  = (f"A量{ratio:.1f}x{'✅' if cond_a else '❌'} "
-                    f"B阳{'✅' if cond_b else '❌'} "
-                    f"C资金{fr*100:.4f}%{'✅' if cond_c else '❌'}"
-                    f"（{long_hit}/3）")
-        short_ok = (f"X涨{change*100:.0f}%{'✅' if cond_x else '❌'} "
-                    f"Y量{ratio:.2f}x{'✅' if cond_y else '❌'} "
-                    f"Z资金{fr*100:.4f}%{'✅' if cond_z else '❌'}"
-                    f"（{short_hit}/3）")
-        log.info(f"[{symbol}] 预过滤跳过 | 多：{long_ok} | 空：{short_ok}")
+        # 预过滤日志
+        m1_ok = (
+            f"量{ratio:.1f}x{'✅' if m1_vol else '❌'} "
+            f"阳{'✅' if m1_bull else '❌'} "
+            f"涨{change*100:.0f}%{'✅' if m1_early else '❌'} "
+            f"费{fr*100:.4f}%{'✅' if m1_fund else '❌'}"
+        )
+        m2_ok_str = (
+            f"涨{change*100:.0f}%{'✅' if m2_surge else '❌'} "
+            f"量{ratio:.2f}x{'✅' if m2_shrink else '❌'} "
+            f"费{fr*100:.4f}%{'✅' if m2_fund else '❌'} "
+            f"影{'✅' if m2_shadow else '❌'} "
+            f"阴{'✅' if m2_bear else '❌'}"
+        )
+        log.info(f"[{symbol}] 预过滤跳过 | 模式一：{m1_ok} | 模式二：{m2_ok_str}")
         return
 
-    # 冷却检查
+    # ── 冷却 & 每日上限 ───────────────────────────────────
     if _in_cooldown(symbol, direction, COOLDOWN_ALT_H):
         log.debug(f"[{symbol}] {direction} 冷却中，跳过")
         return
 
-    # 每日上限
     if _day_count["alt"] >= MAX_ALT_DAY:
         log.debug(f"[山寨] 今日已达上限({MAX_ALT_DAY}个)")
         return
 
-    # 计算结构点位（用100根1H K线确保摆动点足够）
-    df_levels = get_df(symbol, "1h", 100)
-    if df_levels is None:
-        return
-    levels = calc_levels(df_levels, direction)
-    if levels is None:
-        log.debug(f"[{symbol}] 结构点位计算失败（摆动点不足）")
+    # ── 计算点位 ──────────────────────────────────────────
+    if mode == 1:
+        # 市价入场，止损=当前K线最低点-ATR*0.3，TP百分比固定
+        entry = price
+        sl    = float(last["low"]) - atr * 0.3
+        tp1   = entry * 1.20
+        tp2   = entry * 1.35
+        tp3   = entry * 1.50
+    else:
+        # 入场=当前收盘价，止损=近期摆动高点+ATR*0.3，TP百分比固定
+        df_100 = get_df(symbol, "1h", 100)
+        highs, _ = find_swings(df_100 if df_100 is not None else df)
+        if highs:
+            recent_high = highs[0]["price"]
+        else:
+            # 找不到摆动高点时用近20根K线最高价兜底
+            recent_high = float(df["high"].iloc[-20:].max())
+        entry = price
+        sl    = recent_high + atr * 0.3
+        tp1   = entry * 0.75
+        tp2   = entry * 0.60
+        tp3   = entry * 0.50
+
+    risk = abs(entry - sl)
+    if risk <= 0 or entry <= 0:
+        log.debug(f"[{symbol}] 点位计算异常，跳过")
         return
 
-    # 五关过滤
-    passed, reason, detail = is_high_confidence(symbol, direction, levels, "ALT")
+    rr     = round(abs(tp1 - entry) / risk, 2)
+    sl_pct = round(risk / entry * 100, 2)
+
+    levels = {
+        "entry":  entry,
+        "sl":     sl,
+        "tp1":    tp1,
+        "tp2":    tp2,
+        "tp3":    tp3,
+        "rr":     rr,
+        "sl_pct": sl_pct,
+        "atr":    atr,
+    }
+
+    # ── 仓位建议 ──────────────────────────────────────────
+    if mode == 1:
+        if ratio > 15:
+            pos_hint = f"💎 可以上15%仓位（量比{ratio:.1f}x 超15倍爆量）"
+        else:
+            pos_hint = f"🟡 轻仓5-10%（量比{ratio:.1f}x，8-15倍区间）"
+    else:
+        conds_met = sum([m2_surge, m2_shrink, m2_fund, m2_shadow])
+        if conds_met >= 4:
+            pos_hint = "🟢 标准仓位10%（四条件全中）"
+        else:
+            pos_hint = "🟡 轻仓5%（三条件，减半仓）"
+
+    # ── 五关过滤 ──────────────────────────────────────────
+    # 模式一：关卡1/3/4/5（跳过关卡2结构位）
+    # 模式二：仅关卡5盈亏比（趋势/量能已由触发逻辑自保证）
+    sym_type = "ALT_MODE1" if mode == 1 else "ALT_MODE2"
+    passed, reason, detail = is_high_confidence(symbol, direction, levels, sym_type)
     if not passed:
-        log.info(f"[{symbol}] 山寨信号丢弃：{reason}")
+        log.info(f"[{symbol}] 山寨模式{mode}信号丢弃：{reason}")
         _stats["discards"] += 1
         return
 
-    # 推送（两条消息）
+    # ── 推送 ─────────────────────────────────────────────
     send_alt(symbol, direction, levels, detail, signals, change, rank_info, fr,
-             vol_ratio=ratio)
-    _tracker.save_signal(symbol, direction, levels,
-                         reason=f"山寨{'做多爆量' if direction=='LONG' else '做空暴涨'}")
+             vol_ratio=ratio, mode=mode, pos_hint=pos_hint)
+    _tracker.save_signal(
+        symbol, direction, levels,
+        reason=f"山寨模式{'一爆发做多' if mode == 1 else '二暴涨做空'}"
+    )
     _stats["signals"] += 1
     _mark_sent(symbol, direction)
     _day_count["alt"] += 1
-    log.info(f"✅ 山寨推送：{symbol} {direction}  盈亏比1:{levels['rr']}  止损{levels['sl_pct']}%")
+    log.info(
+        f"✅ 山寨模式{mode}推送：{symbol} {direction}  "
+        f"量比{ratio:.1f}x  盈亏比1:{rr}  止损{sl_pct}%"
+    )
 
 
 # ══════════════════════════════════════
-# 主扫描入口（每5分钟调用一次）
+# 主扫描入口（每10分钟调用一次）
 # ══════════════════════════════════════
 
 def scan_all():
@@ -277,7 +359,6 @@ def scan_all():
         f"今日主流{_day_count['major']}个 山寨{_day_count['alt']}个"
     )
 
-    # 主流扫描
     for symbol in MAJOR_SYMBOLS:
         try:
             scan_major(symbol)
@@ -285,7 +366,6 @@ def scan_all():
             log.error(f"[{symbol}] 主流扫描异常: {e}")
         time.sleep(1)
 
-    # 山寨榜单（实时抓取）
     alt_list = get_alt_symbols(ALT_TOP_N)
 
     for sym, chg, rank in alt_list:

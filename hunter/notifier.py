@@ -13,8 +13,6 @@ from config import TG_TOKEN, TG_MAJOR, TG_ALT
 log = logging.getLogger(__name__)
 
 # ── 推送去重（防双进程或意外重调用）──────────────────────
-# key = "BTCUSDT_LONG"，value = 上次推送时间戳
-# 同币种同方向 60 秒内只推一次
 _sent_cache: dict[str, float] = {}
 
 def _is_duplicate(symbol: str, direction: str, window_sec: int = 60) -> bool:
@@ -32,7 +30,6 @@ def _is_duplicate(symbol: str, direction: str, window_sec: int = 60) -> bool:
 # ══════════════════════════════════════
 
 def fmt(x: float) -> str:
-    """自动判断价格精度，保持好看"""
     if x >= 10000: return f"${x:,.1f}"
     if x >= 1000:  return f"${x:,.2f}"
     if x >= 10:    return f"${x:,.3f}"
@@ -41,12 +38,10 @@ def fmt(x: float) -> str:
 
 
 def fmt_pct(x: float) -> str:
-    """涨跌幅格式，带正负号"""
     return f"{x*100:+.1f}%"
 
 
 def send(chat_id: str, text: str):
-    """发送Telegram消息"""
     if not TG_TOKEN or not chat_id:
         log.warning("Telegram未配置（缺少TOKEN或CHAT_ID）")
         return
@@ -63,37 +58,27 @@ def send(chat_id: str, text: str):
 
 
 # ══════════════════════════════════════
-# 仓位评分
+# 仓位评分（主流用）
 # ══════════════════════════════════════
 
 def _calc_score(vol_ratio: float, funding: float,
                 rr: float, sl_pct: float) -> int:
-    """
-    量比 / 资金费 / 盈亏比 / 止损 / 五关全过 → 0~12分
-    只有通过五关才会调到这里，所以五关分固定+2
-    """
     score = 0
-    # 量比
     if vol_ratio > 10:      score += 3
     elif vol_ratio >= 5:    score += 2
     elif vol_ratio >= 3:    score += 1
-    # 资金费（做多方向负资金费有利）
-    if funding < -0.001:    score += 2   # < -0.1%
-    elif funding < -0.0005: score += 1   # < -0.05%
-    # 盈亏比
+    if funding < -0.001:    score += 2
+    elif funding < -0.0005: score += 1
     if rr > 3.0:            score += 2
     elif rr >= 2.0:         score += 1
-    # 止损幅度
     sl = float(sl_pct)
     if sl < 2.0:            score += 2
     elif sl <= 3.0:         score += 1
-    # 五关全过（能走到这里必然全过）
-    score += 2
+    score += 2  # 五关全过固定加分
     return score
 
 
-def _position_hint(score: int) -> str:
-    """根据评分输出仓位建议行"""
+def _position_hint_major(score: int) -> str:
     if score >= 10:
         return f"💼 仓位建议：💎 重仓机会 30%（评分{score}/12）"
     elif score >= 7:
@@ -111,8 +96,7 @@ def _position_hint(score: int) -> str:
 def _plain_major(symbol: str, direction: str, levels: dict,
                  dist: float, vol_ratio: float = 0.0,
                  funding: float = 0.0) -> str:
-    """主流币大白话版"""
-    coin = symbol.replace("USDT", "")
+    coin   = symbol.replace("USDT", "")
     dir_cn = "做多" if direction == "LONG" else "做空"
     emoji  = "🟢" if direction == "LONG" else "🔴"
 
@@ -154,7 +138,7 @@ def _plain_major(symbol: str, direction: str, levels: dict,
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"✅ 赢的空间是亏的 <b>{levels['rr']}倍</b>，值得做\n"
         f"⚡ 建议杠杆：<b>10倍</b>\n"
-        f"{_position_hint(score)}\n"
+        f"{_position_hint_major(score)}\n"
         f"{tp_note}\n"
         f"📢 {op_tip}\n"
         f"🕐 {now}"
@@ -164,55 +148,61 @@ def _plain_major(symbol: str, direction: str, levels: dict,
 def _plain_alt(symbol: str, direction: str, levels: dict,
                signals: list[str], change: float,
                rank_info: str, funding: float,
-               vol_ratio: float = 0.0) -> str:
-    """山寨币大白话版"""
+               vol_ratio: float = 0.0,
+               mode: int = 1,
+               pos_hint: str = "") -> str:
     coin = symbol.replace("USDT", "")
-    dir_cn = "做多" if direction == "LONG" else "做空"
-    emoji  = "🚀" if direction == "LONG" else "💀"
+    now  = datetime.now().strftime("%m-%d %H:%M")
 
-    if direction == "LONG":
-        intro = (
-            f"{coin}出现了爆量信号——成交量突然放大，说明有大资金在买入。"
-            f"这种情况容易快速拉升。"
+    if mode == 1:
+        # ── 模式一：爆发第一波做多 ───────────────────────────
+        return (
+            f"🚀 <b>{symbol} 做多</b>（大白话版）\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"💬 {coin}出现真正爆量信号！\n"
+            f"成交量突然放大超{vol_ratio:.0f}倍，大资金快速买入。\n"
+            f"24H涨幅才{change*100:.1f}%，这种行情是爆发初期，容易快速拉升。\n\n"
+            f"⚡ <b>爆发初期，建议市价入场，不要挂限价等回踩</b>\n"
+            f"这种行情不会回来，等回踩等于等套牢\n\n"
+            f"📌 <b>入场价（市价）</b>\n"
+            f"   参考价：<b>{fmt(levels['entry'])}</b>\n\n"
+            f"🛑 <b>止损（当前K线最低点-ATR缓冲）</b>\n"
+            f"   止损价：{fmt(levels['sl'])}（亏损约{levels['sl_pct']}%）\n\n"
+            f"🎯 <b>获利目标</b>\n"
+            f"   TP1：{fmt(levels['tp1'])}（+20%）\n"
+            f"   TP2：{fmt(levels['tp2'])}（+35%）\n"
+            f"   TP3：{fmt(levels['tp3'])}（+50%）\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"⚡ 建议杠杆：<b>3倍</b>（山寨风险大！）\n"
+            f"💼 {pos_hint}\n"
+            f"💡 到TP1必须减仓一半，山寨不留隔夜\n"
+            f"🕐 {now}"
         )
-        op_tip = "轻仓做，当天出场，别拿过夜"
     else:
-        intro = (
-            f"{coin}今天已经涨了{change*100:.0f}%，涨太多太快了。"
-            f"现在成交量在萎缩、做多的人过热——这种情况历史上通常要大幅回调。"
+        # ── 模式二：暴涨后做空 ───────────────────────────────
+        return (
+            f"💀 <b>{symbol} 做空</b>（大白话版）\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"💬 {coin}今天已经暴涨{change*100:.0f}%！\n"
+            f"现在量能萎缩至{vol_ratio:.2f}倍、做多的人严重过热（资金费 +{funding*100:.4f}%）\n"
+            f"最近K线出现多根长上影线——这是庄在出货的经典特征。\n\n"
+            f"💀 <b>暴涨后出货行情，做空顺势</b>\n"
+            f"第一根收阴K线已确认，现在是入场时机\n\n"
+            f"📌 <b>入场价（当前收盘价）</b>\n"
+            f"   参考价：<b>{fmt(levels['entry'])}</b>\n\n"
+            f"🛑 <b>止损（前高+ATR缓冲，不破前高不止损）</b>\n"
+            f"   止损价：{fmt(levels['sl'])}（亏损约{levels['sl_pct']}%）\n\n"
+            f"🎯 <b>获利目标</b>\n"
+            f"   TP1：{fmt(levels['tp1'])}（-25%）\n"
+            f"   TP2：{fmt(levels['tp2'])}（-40%）\n"
+            f"   TP3：{fmt(levels['tp3'])}（-50%）\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"⚡ <b>杠杆最高3x，分两次入场</b>\n"
+            f"💼 {pos_hint}\n"
+            f"💡 这种行情下跌很快，TP1不要贪\n"
+            f"⚠️ 做空轻仓，快进快出，绝对不能拿过夜\n"
+            f"🕐 {now}"
         )
-        op_tip = "做空要极轻仓，分批入，快进快出，绝对不能拿过夜"
-
-    # 资金费为正时，做多额外风险提示
-    funding_warn = ""
-    if direction == "LONG" and funding > 0.0005:
-        funding_warn = (
-            f"\n⚠️ 注意：当前多头较多（资金费 +{funding*100:.4f}%），"
-            f"风险稍高，建议减半仓位"
-        )
-
-    score = _calc_score(vol_ratio, funding, float(levels['rr']), float(levels['sl_pct']))
-    now = datetime.now().strftime("%m-%d %H:%M")
-    return (
-        f"{emoji} <b>{symbol} {dir_cn}</b>（大白话版）\n"
-        f"━━━━━━━━━━━━━━━━━━━\n"
-        f"💬 {intro}\n\n"
-        f"📌 <b>在这个价格挂单入场</b>\n"
-        f"   挂单价：<b>{fmt(levels['entry'])}</b>\n\n"
-        f"🛑 <b>到这里就认错止损</b>\n"
-        f"   止损价：{fmt(levels['sl'])}（亏损约{levels['sl_pct']}%）\n\n"
-        f"🎯 <b>获利目标</b>\n"
-        f"   TP1：{fmt(levels['tp1'])}\n"
-        f"   TP2：{fmt(levels['tp2'])}\n"
-        f"   TP3：{fmt(levels['tp3'])}\n"
-        f"━━━━━━━━━━━━━━━━━━━\n"
-        f"✅ 赢的空间是亏的 <b>{levels['rr']}倍</b>\n"
-        f"⚡ 建议杠杆：<b>3倍</b>（山寨风险大，轻仓！）\n"
-        f"{_position_hint(score)}\n"
-        f"⚠️ {op_tip}"
-        f"{funding_warn}\n"
-        f"🕐 {now}"
-    )
 
 
 # ══════════════════════════════════════
@@ -221,7 +211,6 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
 
 def _tech_major(symbol: str, direction: str, levels: dict,
                 detail: dict, dist: float) -> str:
-    """主流币后端技术详情版"""
     emoji  = "🟢" if direction == "LONG" else "🔴"
     dir_cn = "做多" if direction == "LONG" else "做空"
     now    = datetime.now().strftime("%m-%d %H:%M")
@@ -270,8 +259,7 @@ def _tech_major(symbol: str, direction: str, levels: dict,
 def _tech_alt(symbol: str, direction: str, levels: dict,
               detail: dict, signals: list[str],
               change: float, rank_info: str,
-              funding: float) -> str:
-    """山寨币后端技术详情版"""
+              funding: float, mode: int = 1) -> str:
     emoji  = "🚀" if direction == "LONG" else "💀"
     dir_cn = "做多" if direction == "LONG" else "做空"
     now    = datetime.now().strftime("%m-%d %H:%M")
@@ -286,51 +274,65 @@ def _tech_alt(symbol: str, direction: str, levels: dict,
     sl_str   = " / ".join(fmt(p) for p in sw_lows)  if sw_lows  else "-"
 
     sig_text = "\n".join(f"  {s}" for s in signals)
-    short_note = "\n⚠️ 做空轻仓，分批入场，快进快出，当天出" if direction == "SHORT" else ""
+
+    if mode == 1:
+        mode_label = "模式一：爆发第一波做多"
+        entry_note = "市价入场（不等回踩）"
+        sl_note    = "当前K线最低点 - ATR×0.3"
+        tp_note    = "TP1=+20%  TP2=+35%  TP3=+50%（固定百分比）"
+        filter_note = "关卡1/3/4/5通过（关卡2结构位已跳过）"
+        extra = ""
+    else:
+        mode_label = "模式二：暴涨后做空"
+        entry_note = "第一根收阴1H K线收盘入场"
+        sl_note    = "前高 + ATR×0.3"
+        tp_note    = "TP1=-25%  TP2=-40%  TP3=-50%（固定百分比）"
+        filter_note = "仅关卡5盈亏比（触发条件已含趋势/量能验证）"
+        extra = "\n⚠️ 做空轻仓，分批入场，快进快出，当天出"
 
     return (
         f"{emoji} <b>{symbol} {dir_cn}</b>〔后端详情〕\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
+        f"📋 {mode_label}\n"
         f"来源：{rank_info}（24H {fmt_pct(change)}）\n"
         f"触发信号：\n{sig_text}\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
-        f"📌 挂单  <b>{fmt(levels['entry'])}</b>  摆动{'低' if direction=='LONG' else '高'}点\n"
-        f"🛑 止损  {fmt(levels['sl'])}\n"
-        f"💰 TP1   {fmt(levels['tp1'])}\n"
-        f"💰 TP2   {fmt(levels['tp2'])}\n"
-        f"💰 TP3   {fmt(levels['tp3'])}\n"
+        f"📌 {entry_note}\n"
+        f"   入场参考  <b>{fmt(levels['entry'])}</b>\n"
+        f"🛑 止损规则：{sl_note}\n"
+        f"   止损价    {fmt(levels['sl'])}\n"
+        f"🎯 {tp_note}\n"
+        f"   TP1  {fmt(levels['tp1'])}\n"
+        f"   TP2  {fmt(levels['tp2'])}\n"
+        f"   TP3  {fmt(levels['tp3'])}\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"📊 盈亏比 1:{levels['rr']}  止损 {levels['sl_pct']}%  ATR {fmt(levels['atr'])}\n"
         f"━━━━━━━━━━━━━━━━━━━\n"
         f"<code>"
+        f"过滤：{filter_note}\n"
+        f"\n"
         f"三周期共振\n"
         f"  4H  {trend_4h}  EMA20={fmt(detail.get('ema20_4h',0))}  EMA50={fmt(detail.get('ema50_4h',0))}\n"
         f"  1H  {trend_1h}  EMA20={fmt(detail.get('ema20_1h',0))}  EMA50={fmt(detail.get('ema50_1h',0))}\n"
         f"  15M {trend_15m}\n"
         f"\n"
-        f"量能  {detail.get('vol_ratio','?')}x（≥1.5x）\n"
+        f"量比    {detail.get('vol_ratio', '—')}x\n"
         f"资金费  {funding*100:.4f}%\n"
-        f"结构位偏差  {detail.get('structure_dist_pct','?')}%（≤0.3%）\n"
         f"摆动高点  {sh_str}\n"
         f"摆动低点  {sl_str}\n"
         f"</code>"
         f"━━━━━━━━━━━━━━━━━━━\n"
-        f"✅ 五关全过  ⚡ 3x  🕐 {now}"
-        f"{short_note}"
+        f"⚡ 3x  🕐 {now}"
+        f"{extra}"
     )
 
 
 # ══════════════════════════════════════
-# 对外接口：推送主流信号
+# 对外接口
 # ══════════════════════════════════════
 
 def send_major(symbol: str, direction: str, levels: dict,
                detail: dict, dist: float):
-    """
-    主流信号推送（发两条）
-    第一条：大白话，普通人能看懂
-    第二条：后端技术详情
-    """
     if _is_duplicate(symbol, direction):
         return
     vol_ratio = float(detail.get('vol_ratio', 0) or 0)
@@ -343,15 +345,13 @@ def send_major(symbol: str, direction: str, levels: dict,
 def send_alt(symbol: str, direction: str, levels: dict,
              detail: dict, signals: list[str],
              change: float, rank_info: str, funding: float,
-             vol_ratio: float = 0.0):
-    """
-    山寨信号推送（发两条）
-    第一条：大白话，普通人能看懂
-    第二条：后端技术详情
-    """
+             vol_ratio: float = 0.0,
+             mode: int = 1,
+             pos_hint: str = ""):
     if _is_duplicate(symbol, direction):
         return
     chat = TG_ALT
     send(chat, _plain_alt(symbol, direction, levels, signals, change, rank_info,
-                           funding, vol_ratio=vol_ratio))
-    send(chat, _tech_alt(symbol, direction, levels, detail, signals, change, rank_info, funding))
+                           funding, vol_ratio=vol_ratio, mode=mode, pos_hint=pos_hint))
+    send(chat, _tech_alt(symbol, direction, levels, detail, signals, change,
+                          rank_info, funding, mode=mode))
