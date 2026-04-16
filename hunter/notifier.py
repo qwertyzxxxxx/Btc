@@ -4,6 +4,7 @@ notifier.py — Telegram推送
   1. 大白话版：给普通用户看，简单易懂
   2. 后端版：技术详情，给懂行的人看
 """
+import fcntl
 import time
 import requests
 import logging
@@ -12,14 +13,53 @@ from config import TG_TOKEN, TG_MAJOR, TG_ALT
 
 log = logging.getLogger(__name__)
 
-# ── 推送去重（防双进程或意外重调用）──────────────────────
+# ── 进程级文件锁：彻底防止两个进程同时发送 ───────────────────
+_LOCK_FILE = "/tmp/tg_send.lock"
+
+def _do_send(chat_id: str, text: str):
+    """底层发送——不含锁逻辑"""
+    if not TG_TOKEN or not chat_id:
+        log.warning("Telegram未配置（缺少TOKEN或CHAT_ID）")
+        return
+    try:
+        r = requests.post(
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            log.error(f"推送失败 {r.status_code}: {r.text[:120]}")
+    except Exception as e:
+        log.error(f"推送异常: {e}")
+
+
+def _send_with_lock(chat_id: str, text: str):
+    """
+    拿到排他文件锁才发送；拿不到（另一个进程持有锁）直接跳过。
+    彻底解决开发+生产双进程重复推送问题。
+    """
+    try:
+        with open(_LOCK_FILE, "w") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _do_send(chat_id, text)
+                fcntl.flock(f, fcntl.LOCK_UN)
+            except BlockingIOError:
+                log.info("[文件锁] 另一进程正在推送，跳过重复发送")
+    except OSError as e:
+        # 无法创建锁文件时降级为直接发送（不应该发生）
+        log.warning(f"[文件锁] 无法创建锁文件，降级直接发送: {e}")
+        _do_send(chat_id, text)
+
+
+# ── 内存去重（同进程内60s防重复）─────────────────────────────
 _sent_cache: dict[str, float] = {}
 
 def _is_duplicate(symbol: str, direction: str, window_sec: int = 60) -> bool:
     key = f"{symbol}_{direction}"
     now = time.time()
     if key in _sent_cache and now - _sent_cache[key] < window_sec:
-        log.warning(f"[去重] {symbol} {direction} 60s内已推送，跳过重复消息")
+        log.warning(f"[去重] {symbol} {direction} 60s内已推送，跳过")
         return True
     _sent_cache[key] = now
     return False
@@ -41,22 +81,6 @@ def fmt_pct(x: float) -> str:
     return f"{x*100:+.1f}%"
 
 
-def send(chat_id: str, text: str):
-    if not TG_TOKEN or not chat_id:
-        log.warning("Telegram未配置（缺少TOKEN或CHAT_ID）")
-        return
-    try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-            json={"chat_id": chat_id, "text": text, "parse_mode": "HTML"},
-            timeout=10,
-        )
-        if r.status_code != 200:
-            log.error(f"推送失败 {r.status_code}: {r.text[:120]}")
-    except Exception as e:
-        log.error(f"推送异常: {e}")
-
-
 # ══════════════════════════════════════
 # 仓位评分（主流用）
 # ══════════════════════════════════════
@@ -74,7 +98,7 @@ def _calc_score(vol_ratio: float, funding: float,
     sl = float(sl_pct)
     if sl < 2.0:            score += 2
     elif sl <= 3.0:         score += 1
-    score += 2  # 五关全过固定加分
+    score += 2
     return score
 
 
@@ -155,7 +179,6 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
     now  = datetime.now().strftime("%m-%d %H:%M")
 
     if mode == 1:
-        # ── 模式一：爆发第一波做多 ───────────────────────────
         return (
             f"🚀 <b>{symbol} 做多</b>（大白话版）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
@@ -179,7 +202,6 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
             f"🕐 {now}"
         )
     else:
-        # ── 模式二：暴涨后做空 ───────────────────────────────
         return (
             f"💀 <b>{symbol} 做空</b>（大白话版）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
@@ -276,17 +298,17 @@ def _tech_alt(symbol: str, direction: str, levels: dict,
     sig_text = "\n".join(f"  {s}" for s in signals)
 
     if mode == 1:
-        mode_label = "模式一：爆发第一波做多"
-        entry_note = "市价入场（不等回踩）"
-        sl_note    = "当前K线最低点 - ATR×0.3"
-        tp_note    = "TP1=+20%  TP2=+35%  TP3=+50%（固定百分比）"
+        mode_label  = "模式一：爆发第一波做多"
+        entry_note  = "市价入场（不等回踩）"
+        sl_note     = "当前K线最低点 - ATR×0.3"
+        tp_note     = "TP1=+20%  TP2=+35%  TP3=+50%（固定百分比）"
         filter_note = "关卡1/3/4/5通过（关卡2结构位已跳过）"
         extra = ""
     else:
-        mode_label = "模式二：暴涨后做空"
-        entry_note = "第一根收阴1H K线收盘入场"
-        sl_note    = "前高 + ATR×0.3"
-        tp_note    = "TP1=-25%  TP2=-40%  TP3=-50%（固定百分比）"
+        mode_label  = "模式二：暴涨后做空"
+        entry_note  = "第一根收阴1H K线收盘入场"
+        sl_note     = "前高 + ATR×0.3"
+        tp_note     = "TP1=-25%  TP2=-40%  TP3=-50%（固定百分比）"
         filter_note = "仅关卡5盈亏比（触发条件已含趋势/量能验证）"
         extra = "\n⚠️ 做空轻仓，分批入场，快进快出，当天出"
 
@@ -337,9 +359,9 @@ def send_major(symbol: str, direction: str, levels: dict,
         return
     vol_ratio = float(detail.get('vol_ratio', 0) or 0)
     chat = TG_MAJOR
-    send(chat, _plain_major(symbol, direction, levels, dist,
-                             vol_ratio=vol_ratio, funding=0.0))
-    send(chat, _tech_major(symbol, direction, levels, detail, dist))
+    _send_with_lock(chat, _plain_major(symbol, direction, levels, dist,
+                                       vol_ratio=vol_ratio, funding=0.0))
+    _send_with_lock(chat, _tech_major(symbol, direction, levels, detail, dist))
 
 
 def send_alt(symbol: str, direction: str, levels: dict,
@@ -351,7 +373,8 @@ def send_alt(symbol: str, direction: str, levels: dict,
     if _is_duplicate(symbol, direction):
         return
     chat = TG_ALT
-    send(chat, _plain_alt(symbol, direction, levels, signals, change, rank_info,
-                           funding, vol_ratio=vol_ratio, mode=mode, pos_hint=pos_hint))
-    send(chat, _tech_alt(symbol, direction, levels, detail, signals, change,
-                          rank_info, funding, mode=mode))
+    _send_with_lock(chat, _plain_alt(symbol, direction, levels, signals, change,
+                                     rank_info, funding, vol_ratio=vol_ratio,
+                                     mode=mode, pos_hint=pos_hint))
+    _send_with_lock(chat, _tech_alt(symbol, direction, levels, detail, signals,
+                                    change, rank_info, funding, mode=mode))
