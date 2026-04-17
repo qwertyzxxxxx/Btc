@@ -21,6 +21,9 @@ FIELDS = [
     "id", "time", "symbol", "direction",
     "entry", "sl", "tp1", "tp2", "tp3",
     "rr", "reason", "status",
+    # ── 新增字段（learner 用） ──────────────
+    "bjt_hour", "bjt_weekday", "trigger_count", "signal_mode",
+    "actual_exit_price", "actual_exit_reason",
 ]
 
 STATUS_ICON = {"WIN": "✅", "LOSS": "❌", "PENDING": "⏳", "EXPIRED": "⌛"}
@@ -31,11 +34,28 @@ STATUS_ICON = {"WIN": "✅", "LOSS": "❌", "PENDING": "⏳", "EXPIRED": "⌛"}
 # ══════════════════════════════════════
 
 def _ensure_csv():
-    """CSV 不存在时自动创建，带表头"""
+    """CSV 不存在时自动创建；存在但缺新列时自动迁移"""
     if not CSV_PATH.exists():
         with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
             csv.DictWriter(f, fieldnames=FIELDS).writeheader()
         log.info("[tracker] signals.csv 已创建")
+        return
+
+    # ── 旧 CSV 自动迁移：补齐新字段 ─────────────────────
+    with open(CSV_PATH, "r", newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        old_fields = reader.fieldnames or []
+        if set(FIELDS) == set(old_fields):
+            return
+        rows = list(reader)
+    for r in rows:
+        for k in FIELDS:
+            r.setdefault(k, "")
+    with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    log.info(f"[tracker] signals.csv 已迁移：补齐 {len(FIELDS)-len(old_fields)} 个字段")
 
 
 def _read_all() -> list[dict]:
@@ -55,24 +75,32 @@ def _write_all(rows: list[dict]):
 # 写入信号
 # ══════════════════════════════════════
 
-def save_signal(symbol: str, direction: str, levels: dict, reason: str = ""):
+def save_signal(symbol: str, direction: str, levels: dict, reason: str = "",
+                signal_mode: str = "", trigger_count: int = 0):
     """
     推送信号后立即调用，追加一行到 signals.csv
     """
     _ensure_csv()
+    now = _bjt_now()
     row = {
-        "id":        str(uuid.uuid4())[:8],
-        "time":      _bjt_now().strftime("%Y-%m-%d %H:%M"),
-        "symbol":    symbol,
-        "direction": direction,
-        "entry":     f"{float(levels['entry']):.4f}",
-        "sl":        f"{float(levels['sl']):.4f}",
-        "tp1":       f"{float(levels['tp1']):.4f}",
-        "tp2":       f"{float(levels['tp2']):.4f}",
-        "tp3":       f"{float(levels['tp3']):.4f}",
-        "rr":        f"{float(levels['rr']):.2f}",
-        "reason":    reason,
-        "status":    "PENDING",
+        "id":              str(uuid.uuid4())[:8],
+        "time":            now.strftime("%Y-%m-%d %H:%M"),
+        "symbol":          symbol,
+        "direction":       direction,
+        "entry":           f"{float(levels['entry']):.4f}",
+        "sl":              f"{float(levels['sl']):.4f}",
+        "tp1":             f"{float(levels['tp1']):.4f}",
+        "tp2":             f"{float(levels['tp2']):.4f}",
+        "tp3":             f"{float(levels['tp3']):.4f}",
+        "rr":              f"{float(levels['rr']):.2f}",
+        "reason":          reason,
+        "status":          "PENDING",
+        "bjt_hour":        str(now.hour),
+        "bjt_weekday":     str(now.weekday()),
+        "trigger_count":   str(int(trigger_count)),
+        "signal_mode":     signal_mode,
+        "actual_exit_price":  "",
+        "actual_exit_reason": "",
     }
     with open(CSV_PATH, "a", newline="", encoding="utf-8") as f:
         csv.DictWriter(f, fieldnames=FIELDS).writerow(row)
@@ -113,6 +141,7 @@ def check_and_update():
         # 超过48小时 → EXPIRED
         if (now - sig_time).total_seconds() > 48 * 3600:
             row["status"] = "EXPIRED"
+            row["actual_exit_reason"] = "EXPIRED"
             changed += 1
             log.info(f"[tracker] {symbol} {direction} 超过48h → EXPIRED")
             continue
@@ -131,19 +160,27 @@ def check_and_update():
         if direction == "LONG":
             if price >= tp1:
                 row["status"] = "WIN"
+                row["actual_exit_price"]  = f"{price:.4f}"
+                row["actual_exit_reason"] = "TP1"
                 changed += 1
                 log.info(f"[tracker] {symbol} LONG 触达TP1 {tp1:.4f}（当前{price:.4f}）→ WIN")
             elif price <= sl:
                 row["status"] = "LOSS"
+                row["actual_exit_price"]  = f"{price:.4f}"
+                row["actual_exit_reason"] = "SL"
                 changed += 1
                 log.info(f"[tracker] {symbol} LONG 触达SL {sl:.4f}（当前{price:.4f}）→ LOSS")
         else:  # SHORT
             if price <= tp1:
                 row["status"] = "WIN"
+                row["actual_exit_price"]  = f"{price:.4f}"
+                row["actual_exit_reason"] = "TP1"
                 changed += 1
                 log.info(f"[tracker] {symbol} SHORT 触达TP1 {tp1:.4f}（当前{price:.4f}）→ WIN")
             elif price >= sl:
                 row["status"] = "LOSS"
+                row["actual_exit_price"]  = f"{price:.4f}"
+                row["actual_exit_reason"] = "SL"
                 changed += 1
                 log.info(f"[tracker] {symbol} SHORT 触达SL {sl:.4f}（当前{price:.4f}）→ LOSS")
 

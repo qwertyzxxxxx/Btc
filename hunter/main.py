@@ -44,6 +44,10 @@ from hunter  import scan_all, get_and_reset_stats
 from notifier import send
 from config   import TG_MAJOR, SCAN_INTERVAL_SEC
 import tracker
+from learner  import Learner
+
+_learner = Learner()
+_last_weekly_date: date | None = None
 
 # ══════════════════════════════════════
 # 日志配置
@@ -164,6 +168,35 @@ def _maybe_daily():
 
 
 # ══════════════════════════════════════
+# 每周日 20:00 学习复盘 + 异常检测每4小时
+# ══════════════════════════════════════
+
+def _maybe_weekly():
+    """每周日 20:00 槽运行一次（同一天不重复）"""
+    global _last_weekly_date
+    now = _bjt_now()
+    if now.weekday() != 6:           # 6=周日
+        return
+    if _hb_slot(now) != 5:           # 20:00 槽
+        return
+    if _last_weekly_date == now.date():
+        return
+    _last_weekly_date = now.date()
+    try:
+        _learner.run_weekly()
+    except Exception as e:
+        log.error(f"[learner] 周复盘异常: {e}")
+
+
+def _run_anomaly_check():
+    """每次心跳一起跑（每4小时一次）"""
+    try:
+        _learner._check_anomalies()
+    except Exception as e:
+        log.error(f"[learner] 异常检测失败: {e}")
+
+
+# ══════════════════════════════════════
 # 主入口
 # ══════════════════════════════════════
 
@@ -211,12 +244,16 @@ def main():
         except Exception as e:
             log.error(f"主循环异常（跳过本轮继续）: {e}")
 
-        # 检查心跳 / 日报
+        # 检查心跳 / 日报 / 周报 / 异常
         try:
             _maybe_heartbeat()
             _maybe_daily()
+            _maybe_weekly()
         except Exception as e:
             log.error(f"心跳/日报异常: {e}")
+
+        # 异常检测随心跳节奏（每轮都跑，learner 内部会去重）
+        _run_anomaly_check()
 
         log.info(f"等待 {SCAN_INTERVAL_SEC}秒 后下次扫描...")
         time.sleep(SCAN_INTERVAL_SEC)

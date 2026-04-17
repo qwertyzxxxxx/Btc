@@ -136,7 +136,12 @@ def scan_major(symbol: str):
         return
 
     send_major(symbol, direction, levels, detail, dist)
-    _tracker.save_signal(symbol, direction, levels, reason="主流EMA20回踩")
+    _tracker.save_signal(
+        symbol, direction, levels,
+        reason="主流EMA20回踩",
+        signal_mode="MAJOR_EMA",
+        trigger_count=5,   # 主流必须五关全过
+    )
     _stats["signals"] += 1
     _mark_sent(symbol, direction)
     _day_count["major"] += 1
@@ -185,6 +190,15 @@ def scan_alt(symbol: str, change: float, rank_info: str):
       止损：最近摆动高点 + ATR*0.3
       止盈：TP1=-25%，TP2=-40%，TP3=-50%
     """
+    # ── 黑名单跳过（连亏3次的币暂停24h）────────────────
+    try:
+        from learner import is_blacklisted
+        if is_blacklisted(symbol):
+            log.debug(f"[{symbol}] 在黑名单中，跳过")
+            return
+    except Exception:
+        pass
+
     df = get_df(symbol, "1h", 25)
     if df is None or len(df) < 22:
         return
@@ -333,7 +347,9 @@ def scan_alt(symbol: str, change: float, rank_info: str):
              vol_ratio=ratio, mode=mode, pos_hint=pos_hint)
     _tracker.save_signal(
         symbol, direction, levels,
-        reason=f"山寨模式{'一爆发做多' if mode == 1 else '二暴涨做空'}"
+        reason=f"山寨模式{'一爆发做多' if mode == 1 else '二暴涨做空'}",
+        signal_mode="ALT_PUMP" if mode == 1 else "ALT_DUMP",
+        trigger_count=len(signals),
     )
     _stats["signals"] += 1
     _mark_sent(symbol, direction)
