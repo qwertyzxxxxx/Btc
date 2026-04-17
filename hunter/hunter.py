@@ -24,6 +24,7 @@ from config    import (
     ALT_M1_VOL_MIN, ALT_M1_CHANGE_MAX, ALT_M1_FUND_MAX,
     ALT_M2_CHANGE_MIN, ALT_M2_VOL_MAX, ALT_M2_FUND_MIN, ALT_M2_SHADOW_RATIO,
     ALT_RR_MIN,
+    ALT_PUMP_TP1, ALT_PUMP_TP2, ALT_PUMP_TP3, ALT_PUMP_SL,
 )
 
 log = logging.getLogger(__name__)
@@ -263,12 +264,13 @@ def scan_alt(symbol: str, change: float, rank_info: str):
 
     # ── 计算点位 ──────────────────────────────────────────
     if mode == 1:
-        # 市价入场，止损=当前K线最低点-ATR*0.3，TP百分比固定
-        entry = price
-        sl    = float(last["low"]) - atr * 0.3
-        tp1   = entry * 1.20
-        tp2   = entry * 1.35
-        tp3   = entry * 1.50
+        # 市价入场，止损=当前K线最低点-ATR*0.3，TP百分比固定（基于回测数据）
+        entry  = price
+        sl     = float(last["low"]) - atr * 0.3
+        sl     = max(sl, entry * (1 - ALT_PUMP_SL))   # 止损硬帽：最大亏5%
+        tp1    = entry * (1 + ALT_PUMP_TP1)
+        tp2    = entry * (1 + ALT_PUMP_TP2)
+        tp3    = entry * (1 + ALT_PUMP_TP3)
     else:
         # 入场=当前收盘价，止损=近期摆动高点+ATR*0.3，TP百分比固定
         df_100 = get_df(symbol, "1h", 100)

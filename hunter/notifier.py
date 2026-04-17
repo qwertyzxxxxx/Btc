@@ -8,6 +8,7 @@ import fcntl
 import time
 import requests
 import logging
+import pytz
 from datetime import datetime
 from config import TG_TOKEN, TG_MAJOR, TG_ALT
 
@@ -174,11 +175,13 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
                rank_info: str, funding: float,
                vol_ratio: float = 0.0,
                mode: int = 1,
-               pos_hint: str = "") -> str:
+               pos_hint: str = "",
+               time_tip: str = "") -> str:
     coin = symbol.replace("USDT", "")
     now  = datetime.now().strftime("%m-%d %H:%M")
 
     if mode == 1:
+        time_line = f"\n{time_tip}" if time_tip else ""
         return (
             f"🚀 <b>{symbol} 做多</b>（大白话版）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
@@ -189,16 +192,21 @@ def _plain_alt(symbol: str, direction: str, levels: dict,
             f"这种行情不会回来，等回踩等于等套牢\n\n"
             f"📌 <b>入场价（市价）</b>\n"
             f"   参考价：<b>{fmt(levels['entry'])}</b>\n\n"
-            f"🛑 <b>止损（当前K线最低点-ATR缓冲）</b>\n"
+            f"🛑 <b>止损（最大-5%，快速认错）</b>\n"
             f"   止损价：{fmt(levels['sl'])}（亏损约{levels['sl_pct']}%）\n\n"
             f"🎯 <b>获利目标</b>\n"
-            f"   TP1：{fmt(levels['tp1'])}（+20%）\n"
-            f"   TP2：{fmt(levels['tp2'])}（+35%）\n"
+            f"   TP1：{fmt(levels['tp1'])}（+15%）\n"
+            f"   TP2：{fmt(levels['tp2'])}（+30%）\n"
             f"   TP3：{fmt(levels['tp3'])}（+50%）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"⚡ 建议杠杆：<b>3倍</b>（山寨风险大！）\n"
             f"💼 {pos_hint}\n"
-            f"💡 到TP1必须减仓一半，山寨不留隔夜\n"
+            f"💡 <b>数据参考（90天回测）：</b>\n"
+            f"   历史暴涨后最大涨幅中位数 +62%\n"
+            f"   但从最高点平均回撤 40%\n"
+            f"   到TP1（+15%）必须减仓一半\n"
+            f"   不要贪，山寨拿不住\n"
+            f"{time_line}"
             f"🕐 {now}"
         )
     else:
@@ -300,8 +308,8 @@ def _tech_alt(symbol: str, direction: str, levels: dict,
     if mode == 1:
         mode_label  = "模式一：爆发第一波做多"
         entry_note  = "市价入场（不等回踩）"
-        sl_note     = "当前K线最低点 - ATR×0.3"
-        tp_note     = "TP1=+20%  TP2=+35%  TP3=+50%（固定百分比）"
+        sl_note     = "当前K线最低点 - ATR×0.3（最大-5%硬帽）"
+        tp_note     = "TP1=+15%  TP2=+30%  TP3=+50%（基于90天回测）"
         filter_note = "关卡1/3/4/5通过（关卡2结构位已跳过）"
         extra = ""
     else:
@@ -372,9 +380,22 @@ def send_alt(symbol: str, direction: str, levels: dict,
              pos_hint: str = ""):
     if _is_duplicate(symbol, direction):
         return
+
+    # ── 时间提示（仅模式一做多） ─────────────────────────
+    time_tip = ""
+    if mode == 1:
+        bjt = datetime.now(pytz.timezone("Asia/Shanghai"))
+        hour    = bjt.hour
+        weekday = bjt.weekday()   # 0=周一 6=周日
+        if weekday in [0, 1] and hour in [11, 17, 18]:
+            time_tip = "⭐ 当前是历史高发时段（周一二 北京11/17/18点），信号可信度更高"
+        elif weekday in [2, 6]:
+            time_tip = "⚠️ 当前是历史低发时段（周三/周日），适当降低仓位"
+
     chat = TG_ALT
     _send_with_lock(chat, _plain_alt(symbol, direction, levels, signals, change,
                                      rank_info, funding, vol_ratio=vol_ratio,
-                                     mode=mode, pos_hint=pos_hint))
+                                     mode=mode, pos_hint=pos_hint,
+                                     time_tip=time_tip))
     _send_with_lock(chat, _tech_alt(symbol, direction, levels, detail, signals,
                                     change, rank_info, funding, mode=mode))
