@@ -1,0 +1,131 @@
+在现有research.py基础上新增以下分析。
+不要删原有代码，在run_analysis()末尾追加。
+
+================================================================
+新增分析一：时间特征
+================================================================
+
+在analyze_symbol函数的results里追加：
+"launch_hour": launch["ts"].hour,
+"launch_weekday": launch["ts"].weekday(),
+# 0=周一 6=周日
+
+在print_stats里追加：
+
+print(f"\n【时间特征】")
+# 按小时统计
+hour_counts = df.groupby(
+    pd.to_datetime(df['launch_time']).dt.hour
+).size()
+top_hours = hour_counts.nlargest(5)
+print(f"  最活跃小时（UTC）：")
+for h, c in top_hours.items():
+    bjt = (h + 8) % 24
+    print(f"    UTC {h:02d}:00（北京{bjt:02d}:00）：{c}次")
+
+# 按星期统计
+days = ["周一","周二","周三","周四","周五","周六","周日"]
+weekday_counts = df.groupby(
+    pd.to_datetime(df['launch_time']).dt.weekday
+).size()
+print(f"  最活跃星期：")
+for d, c in weekday_counts.items():
+    print(f"    {days[d]}：{c}次")
+
+================================================================
+新增分析二：暴涨后持续性（最重要）
+================================================================
+
+在analyze_symbol函数里，找到启动点后
+额外记录后续4根/8根/24根K线的涨跌：
+
+找到启动点索引idx后，向后看：
+after_1h  = 启动后1根K线的涨幅
+after_4h  = 启动后4根K线累计涨幅（从启动价算）
+after_8h  = 启动后8根K线累计涨幅
+after_24h = 启动后24根K线累计涨幅
+max_gain  = 启动后24根K线内的最大涨幅（用最高价算）
+drawdown  = 启动后24根K线内从最高点的最大回撤
+
+计算方式：
+entry_price = df["close"].iloc[idx]
+future = df.iloc[idx+1:idx+25]
+if len(future) > 0:
+    after_1h  = (df["close"].iloc[idx+1] - entry_price) / entry_price
+    after_4h  = (df["close"].iloc[min(idx+4, len(df)-1)] - entry_price) / entry_price
+    after_8h  = (df["close"].iloc[min(idx+8, len(df)-1)] - entry_price) / entry_price
+    after_24h = (df["close"].iloc[min(idx+24,len(df)-1)] - entry_price) / entry_price
+    max_price = future["high"].max()
+    max_gain  = (max_price - entry_price) / entry_price
+    # 从最高点的回撤
+    max_idx   = future["high"].idxmax()
+    after_max = df.iloc[max_idx:][:12]
+    if len(after_max) > 0:
+        drawdown = (max_price - after_max["low"].min()) / max_price
+    else:
+        drawdown = 0
+
+追加到results字典：
+"after_1h_pct":  round(after_1h*100, 1),
+"after_4h_pct":  round(after_4h*100, 1),
+"after_8h_pct":  round(after_8h*100, 1),
+"after_24h_pct": round(after_24h*100, 1),
+"max_gain_pct":  round(max_gain*100, 1),
+"drawdown_pct":  round(drawdown*100, 1),
+
+在print_stats里追加：
+
+print(f"\n【暴涨后持续性（最重要）】")
+print(f"  启动后1H 中位涨幅：{df['after_1h_pct'].median():.1f}%")
+print(f"  启动后4H 中位涨幅：{df['after_4h_pct'].median():.1f}%")
+print(f"  启动后8H 中位涨幅：{df['after_8h_pct'].median():.1f}%")
+print(f"  启动后24H 中位涨幅：{df['after_24h_pct'].median():.1f}%")
+print(f"  24H内最大涨幅 中位数：{df['max_gain_pct'].median():.1f}%")
+print(f"  从最高点回撤 中位数：{df['drawdown_pct'].median():.1f}%")
+
+# TP合理区间
+tp1_pct = df['after_4h_pct'].quantile(0.50)
+tp2_pct = df['after_8h_pct'].quantile(0.50)
+tp3_pct = df['max_gain_pct'].quantile(0.50)
+print(f"\n  【建议止盈位（基于历史中位数）】")
+print(f"  TP1建议：+{tp1_pct:.0f}%（50%概率在4H内到达）")
+print(f"  TP2建议：+{tp2_pct:.0f}%（50%概率在8H内到达）")
+print(f"  TP3建议：+{tp3_pct:.0f}%（历史最大涨幅中位数）")
+
+================================================================
+新增分析三：启动前横盘时间
+================================================================
+
+在analyze_symbol里，启动点前面
+计算价格在±5%区间内横盘了多少根K线：
+
+consolidation_bars = 0
+for j in range(idx-1, max(0, idx-48), -1):
+    price_range = (df["high"].iloc[j] - df["low"].iloc[j]) / df["close"].iloc[j]
+    price_drift = abs(df["close"].iloc[j] - df["close"].iloc[idx]) / df["close"].iloc[idx]
+    if price_drift < 0.05:
+        consolidation_bars += 1
+    else:
+        break
+
+追加：
+"consolidation_bars": consolidation_bars,
+
+print_stats追加：
+print(f"\n【启动前横盘时间】")
+print(f"  中位数：{df['consolidation_bars'].median():.0f}根K线（小时）")
+long_consol = (df['consolidation_bars'] > 12).sum()
+print(f"  横盘>12小时：{long_consol}次（{long_consol/total*100:.0f}%）")
+short_consol = (df['consolidation_bars'] < 3).sum()
+print(f"  横盘<3小时（突然爆发）：{short_consol}次（{short_consol/total*100:.0f}%）")
+
+================================================================
+运行
+================================================================
+
+cd hunter && python3.11 research.py
+
+把完整输出发给我，重点看：
+1. 暴涨后持续性数据（决定止盈位置）
+2. 最活跃时间（决定什么时候重点盯盘）
+3. 横盘时间（判断是蓄力爆发还是突然启动）
