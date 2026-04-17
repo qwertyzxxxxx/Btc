@@ -1,0 +1,123 @@
+修改订阅逻辑，不用频道。
+用户发/start → 机器人直接推信号给用户。
+
+================================================================
+修改 bot_server.py
+================================================================
+
+新增订阅者推送功能：
+
+1. 用户发/start选择类型后
+   不发频道链接
+   改成直接说：
+   "✅ 订阅成功！
+   后续信号会直接发送给你
+   无需加入任何频道"
+
+2. 记录用户chat_id和订阅类型到数据库
+
+3. 新增函数 get_subscribers(sub_type)：
+   从数据库查出所有订阅该类型的用户chat_id
+   返回列表
+
+================================================================
+修改 notifier.py
+================================================================
+
+每次推送信号时，除了发到频道
+同时遍历订阅用户，逐个发送：
+
+from bot_server import get_subscribers
+
+def broadcast(text, signal_mode):
+    """
+    群发给所有订阅该类型的用户
+    signal_mode: MAJOR / ALT / ALL
+    """
+    # 发到频道（原有逻辑保留）
+    if signal_mode == "MAJOR":
+        send(TG_MAJOR, text)
+        subs = get_subscribers("sub_major") + get_subscribers("sub_all")
+    else:
+        send(TG_ALT, text)
+        subs = get_subscribers("sub_alt") + get_subscribers("sub_all")
+
+    # 逐个发给订阅用户
+    for chat_id in set(subs):
+        try:
+            send(chat_id, text)
+            time.sleep(0.05)  # 避免Telegram限速
+        except Exception as e:
+            log.error(f"发送给{chat_id}失败: {e}")
+
+================================================================
+handle_subscription 改成这样
+================================================================
+
+def handle_subscription(chat_id, user_id, username, first_name, sub_type):
+    save_subscriber(user_id, username, first_name, sub_type, chat_id)
+    # 注意：subscribers表新增chat_id字段
+
+    label = {
+        "sub_major": "🔵 主流币（BTC/ETH/SOL）",
+        "sub_alt":   "🔴 山寨币（涨跌榜Top30）",
+        "sub_all":   "⭐ 全部信号",
+    }.get(sub_type, "全部")
+
+    send_message(chat_id,
+        f"✅ 订阅成功！\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"你选择了：<b>{label}</b>\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"📬 信号会直接发送到这里\n"
+        f"无需加入任何频道\n"
+        f"━━━━━━━━━━━━━━━\n"
+        f"发 /stop 随时取消订阅\n"
+        f"发 /help 查看使用说明"
+    )
+
+================================================================
+新增 /stop 取消订阅
+================================================================
+
+elif text == "/stop":
+    # 从数据库删除该用户
+    conn = sqlite3.connect("hunter/subscribers.db")
+    conn.execute("DELETE FROM subscribers WHERE user_id=?", (user_id,))
+    conn.commit()
+    conn.close()
+    send_message(chat_id,
+        "👋 已取消订阅\n"
+        "随时发 /start 重新订阅"
+    )
+
+================================================================
+subscribers表新增chat_id字段
+================================================================
+
+CREATE TABLE IF NOT EXISTS subscribers (
+    user_id    INTEGER PRIMARY KEY,
+    username   TEXT,
+    first_name TEXT,
+    sub_type   TEXT,
+    chat_id    INTEGER,
+    joined_at  TEXT
+)
+
+get_subscribers函数：
+def get_subscribers(sub_type):
+    conn = sqlite3.connect("hunter/subscribers.db")
+    rows = conn.execute(
+        "SELECT chat_id FROM subscribers WHERE sub_type=?",
+        (sub_type,)
+    ).fetchall()
+    conn.close()
+    return [row[0] for row in rows]
+
+================================================================
+Secrets不需要新增任何配置
+================================================================
+
+改完重启发布。
+用户只需要找到机器人发/start
+选择类型后直接收信号。

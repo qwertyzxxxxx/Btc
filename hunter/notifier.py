@@ -75,6 +75,31 @@ def send(chat_id: str, text: str):
     _send_with_lock(chat_id, text)
 
 
+def _broadcast(channel_chat: str, text: str, kind: str):
+    """
+    先发到原频道（保留），再 DM 所有订阅该类型的用户。
+    kind: "MAJOR" / "ALT"
+    """
+    _send_with_lock(channel_chat, text)
+    try:
+        from bot_server import get_subscribers
+    except Exception as e:
+        log.warning(f"[bot] 订阅模块不可用，跳过DM: {e}")
+        return
+
+    if kind == "MAJOR":
+        ids = set(get_subscribers("sub_major")) | set(get_subscribers("sub_all"))
+    else:
+        ids = set(get_subscribers("sub_alt")) | set(get_subscribers("sub_all"))
+
+    for cid in ids:
+        try:
+            _do_send(str(cid), text)
+            time.sleep(0.05)   # 30 msg/s 节流，远低于 Telegram 限速
+        except Exception as e:
+            log.warning(f"[bot] DM {cid} 失败: {e}")
+
+
 # ══════════════════════════════════════
 # 工具函数
 # ══════════════════════════════════════
@@ -392,8 +417,9 @@ def send_major(symbol: str, direction: str, levels: dict,
     plain = _plain_major(symbol, direction, levels, dist,
                          vol_ratio=vol_ratio, funding=0.0)
     plain += _ai_footer(ai_confidence, ai_advice, ai_warning)
-    _send_with_lock(chat, plain)
-    _send_with_lock(chat, _tech_major(symbol, direction, levels, detail, dist))
+    _broadcast(chat, plain, "MAJOR")
+    _broadcast(chat, _tech_major(symbol, direction, levels, detail, dist),
+               "MAJOR")
 
 
 def send_alt(symbol: str, direction: str, levels: dict,
@@ -424,6 +450,7 @@ def send_alt(symbol: str, direction: str, levels: dict,
                        mode=mode, pos_hint=pos_hint,
                        time_tip=time_tip)
     plain += _ai_footer(ai_confidence, ai_advice, ai_warning)
-    _send_with_lock(chat, plain)
-    _send_with_lock(chat, _tech_alt(symbol, direction, levels, detail, signals,
-                                    change, rank_info, funding, mode=mode))
+    _broadcast(chat, plain, "ALT")
+    _broadcast(chat, _tech_alt(symbol, direction, levels, detail, signals,
+                               change, rank_info, funding, mode=mode),
+               "ALT")

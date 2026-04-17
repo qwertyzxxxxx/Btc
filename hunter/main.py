@@ -222,6 +222,13 @@ def main():
     log.info(f"扫描间隔：{SCAN_INTERVAL_SEC}秒")
     log.info("=" * 55)
 
+    # 启动订阅机器人（long-poll，daemon 线程）
+    try:
+        from bot_server import start_polling
+        start_polling()
+    except Exception as e:
+        log.error(f"[bot] 订阅服务启动失败（不影响信号扫描）: {e}")
+
     now_str      = _start_time.strftime("%m-%d %H:%M")
     next_hb_str  = _next_hb_str(_start_time)
 
