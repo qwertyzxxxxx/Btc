@@ -15,6 +15,8 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
+from ai_analyst import AIAnalyst
+
 log = logging.getLogger(__name__)
 BJT = timezone(timedelta(hours=8))
 
@@ -30,9 +32,15 @@ STATE_JSON     = HUNTER_DIR / "learner_state.json"
 
 # ── 参数调整安全边界（不能无限漂移）─────────────────────
 PARAM_BOUNDS = {
-    "ALT_RR_MIN":       (1.2,  3.0),
-    "MAJOR_SL_MAX_PCT": (0.005, 0.03),
-    "ALT_PUMP_TP1":     (0.08, 0.25),
+    "ALT_RR_MIN":        (1.2,  3.0),
+    "MAJOR_SL_MAX_PCT":  (0.005, 0.03),
+    "MAJOR_EMA_DIST":    (0.005, 0.03),
+    "ALT_PUMP_TP1":      (0.08, 0.25),
+    "ALT_PUMP_TP2":      (0.15, 0.50),
+    "ALT_PUMP_TP3":      (0.25, 0.80),
+    "ALT_PUMP_SL":       (0.02, 0.10),
+    "ALT_PUMP_RSI_MIN":  (55,   75),
+    "ALT_DUMP_RSI_MAX":  (30,   55),
 }
 
 
@@ -84,6 +92,29 @@ def is_blacklisted(symbol: str) -> bool:
 # ══════════════════════════════════════
 
 class Learner:
+
+    def __init__(self):
+        self.ai = AIAnalyst()
+
+    # ── 当前参数快照（供 AI 调参建议） ────────────────────
+    def _get_current_params(self) -> dict:
+        try:
+            from config import (
+                ALT_RR_MIN, MAJOR_SL_MAX_PCT,
+                ALT_PUMP_TP1, ALT_PUMP_TP2, ALT_PUMP_TP3,
+                ALT_PUMP_SL,
+            )
+            return {
+                "ALT_RR_MIN":       ALT_RR_MIN,
+                "MAJOR_SL_MAX_PCT": MAJOR_SL_MAX_PCT,
+                "ALT_PUMP_TP1":     ALT_PUMP_TP1,
+                "ALT_PUMP_TP2":     ALT_PUMP_TP2,
+                "ALT_PUMP_TP3":     ALT_PUMP_TP3,
+                "ALT_PUMP_SL":      ALT_PUMP_SL,
+            }
+        except Exception as e:
+            log.warning(f"[learner] 读取当前参数失败: {e}")
+            return {}
 
     # ── 读取信号 ────────────────────────────────────────
     def _read_signals(self, days: int = 30) -> list[dict]:
@@ -230,6 +261,10 @@ class Learner:
     # ── 功能三：自动调参 ───────────────────────────────
     def _adjust_param(self, name: str, target_val: float, reason: str):
         """安全修改 config.py 中某个数值参数；返回 None 或改动 dict"""
+        # 白名单门：只允许 PARAM_BOUNDS 列出的参数才能被改
+        if name not in PARAM_BOUNDS:
+            log.warning(f"[learner] 拒绝调整未在白名单的参数 {name}")
+            return None
         text = CONFIG_PY.read_text(encoding="utf-8")
         pattern = re.compile(rf"^({name}\s*=\s*)([\d.]+)", re.MULTILINE)
         m = pattern.search(text)
@@ -321,14 +356,29 @@ class Learner:
         now_ts   = now_dt.timestamp()
         today    = now_dt.date().isoformat()
 
-        # 异常1：连续5个LOSS
+        # 异常1：连续5个LOSS（叠加 AI 诊断）
         if len(finished) >= 5 and all(r["status"] == "LOSS" for r in finished[-5:]):
             mark = finished[-1].get("id", "")
             if state.get("last_5loss_id") != mark:
+                recent = [
+                    {"symbol": r["symbol"], "direction": r["direction"],
+                     "signal_mode": r.get("signal_mode", ""),
+                     "rr": r.get("rr", ""), "time": r.get("time", "")}
+                    for r in finished[-5:]
+                ]
+                try:
+                    diagnosis = self.ai.diagnose_anomaly(
+                        "连续5次止损",
+                        {"consecutive_loss": 5, "recent_signals": recent},
+                    )
+                except Exception as e:
+                    log.warning(f"[learner] AI诊断失败: {e}")
+                    diagnosis = "AI诊断暂时不可用"
                 send(TG_MAJOR,
                      "⚠️ <b>连续5笔止损</b>\n"
                      "━━━━━━━━━━━━━━━━━━━\n"
-                     "可能市场环境变化\n"
+                     f"🤖 AI诊断：{diagnosis}\n"
+                     "━━━━━━━━━━━━━━━━━━━\n"
                      "建议暂停山寨信号，等待复盘\n"
                      "（系统会在下次周报中分析原因）")
                 state["last_5loss_id"] = mark
@@ -371,7 +421,9 @@ class Learner:
         _write_state(state)
 
     # ── 功能五：周报 ────────────────────────────────────
-    def _send_weekly_report(self, changes: list):
+    def _send_weekly_report(self, changes: list,
+                            ai_insight: str = "",
+                            ai_suggest: dict | None = None):
         from notifier import send
         from config   import TG_MAJOR
 
@@ -408,6 +460,28 @@ class Learner:
                        f"样本{worst_h[1]['win']+worst_h[1]['loss']}）"
                        if worst_h else "样本不足")
 
+        ai_block = ""
+        if ai_insight:
+            ai_block = (
+                f"🤖 <b>AI本周解读</b>：\n{ai_insight}\n"
+                f"━━━━━━━━━━━━━━━━━━━\n"
+            )
+
+        ai_suggest = ai_suggest or {}
+        suggest_lines = []
+        for c in ai_suggest.get("changes", []) or []:
+            try:
+                suggest_lines.append(
+                    f"  • {c['param']}: {c['current']}→{c['suggested']} "
+                    f"（置信度{int(c.get('confidence', 0))}% | {c.get('reason','')}）"
+                )
+            except Exception:
+                continue
+        suggest_text = "\n".join(suggest_lines) if suggest_lines else "  • 暂无明确建议"
+
+        ai_summary  = ai_suggest.get("summary", "") or "—"
+        risk_warn   = ai_suggest.get("risk_warning", "") or ""
+
         msg = (
             f"📈 <b>系统周报 {start.strftime('%m-%d')} ~ {end.strftime('%m-%d')}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
@@ -418,39 +492,75 @@ class Learner:
             f"📊 30天胜率：{a.get('overall_win_rate', 0):.0f}%"
             f"（共{a.get('total_finished', 0)}个）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
+            f"{ai_block}"
             f"🏆 最佳时段：{best_h_str}\n"
             f"💀 最差时段：{worst_h_str}\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
-            f"📊 参数本周变化：\n{chg_text}\n"
+            f"📊 参数本周已调整：\n{chg_text}\n"
+            f"━━━━━━━━━━━━━━━━━━━\n"
+            f"🤖 AI参数建议：\n{suggest_text}\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
             f"🔍 最佳特征组合：\n"
             f"  {p.get('best_pattern', '样本不足')}\n"
             f"  历史胜率：{p.get('win_rate', 0):.0f}%"
             f"（样本{p.get('sample_size', 0)}）\n"
             f"━━━━━━━━━━━━━━━━━━━\n"
-            f"🤖 系统自动生成"
+            f"📌 下周建议：{ai_summary}\n"
+            + (f"⚠️ 风险提示：{risk_warn}\n" if risk_warn else "")
+            + f"🤖 系统自动生成"
         )
         send(TG_MAJOR, msg)
-        log.info("[learner] 周报已推送")
+        log.info("[learner] 周报已推送（含AI解读）")
 
     # ── 主入口 ──────────────────────────────────────────
     def run_weekly(self):
         log.info("[learner] ===== 开始每周复盘 =====")
+        stats = {}
         try:
-            self._analyze_signals()
+            stats = self._analyze_signals()
         except Exception as e:
             log.error(f"[learner] 分析失败: {e}")
         try:
             self._find_best_patterns()
         except Exception as e:
             log.error(f"[learner] 特征组合失败: {e}")
+
+        # ── 规则调参 ───────────────────────────────────
         changes = []
         try:
             changes = self._auto_adjust_params()
         except Exception as e:
-            log.error(f"[learner] 参数调整失败: {e}")
+            log.error(f"[learner] 规则调参失败: {e}")
+
+        # ── AI 解读 + AI 调参建议（confidence>=75 自动应用） ──
+        ai_insight = ""
+        ai_suggest = {}
         try:
-            self._send_weekly_report(changes)
+            ai_insight = self.ai.analyze_weekly_stats(stats)
+        except Exception as e:
+            log.error(f"[learner] AI解读失败: {e}")
+        try:
+            ai_suggest = self.ai.suggest_param_changes(
+                stats, self._get_current_params())
+        except Exception as e:
+            log.error(f"[learner] AI调参建议失败: {e}")
+
+        for c in (ai_suggest.get("changes") or []):
+            try:
+                if int(c.get("confidence", 0)) < 75:
+                    continue
+                applied = self._adjust_param(
+                    c["param"], float(c["suggested"]),
+                    f"AI建议（置信度{c['confidence']}%）：{c.get('reason','')}",
+                )
+                if applied:
+                    changes.append(applied)
+            except Exception as e:
+                log.warning(f"[learner] AI建议应用失败 {c}: {e}")
+
+        try:
+            self._send_weekly_report(changes, ai_insight=ai_insight,
+                                     ai_suggest=ai_suggest)
         except Exception as e:
             log.error(f"[learner] 周报推送失败: {e}")
         log.info("[learner] ===== 每周复盘完成 =====")

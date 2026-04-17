@@ -370,14 +370,29 @@ def _tech_alt(symbol: str, direction: str, levels: dict,
 # 对外接口
 # ══════════════════════════════════════
 
+def _ai_footer(ai_confidence: int, ai_advice: str, ai_warning: str) -> str:
+    """统一的 AI 分析尾注；任意一个有值就拼一行/多行"""
+    out = []
+    if ai_warning:
+        out.append(f"⚠️ AI警告：{ai_warning}")
+    if ai_confidence or ai_advice:
+        adv = ai_advice or "—"
+        out.append(f"🤖 AI置信度：{int(ai_confidence)}% | {adv}")
+    return ("\n" + "\n".join(out)) if out else ""
+
+
 def send_major(symbol: str, direction: str, levels: dict,
-               detail: dict, dist: float):
+               detail: dict, dist: float,
+               ai_confidence: int = 0, ai_advice: str = "",
+               ai_warning: str = ""):
     if _is_duplicate(symbol, direction):
         return
     vol_ratio = float(detail.get('vol_ratio', 0) or 0)
     chat = TG_MAJOR
-    _send_with_lock(chat, _plain_major(symbol, direction, levels, dist,
-                                       vol_ratio=vol_ratio, funding=0.0))
+    plain = _plain_major(symbol, direction, levels, dist,
+                         vol_ratio=vol_ratio, funding=0.0)
+    plain += _ai_footer(ai_confidence, ai_advice, ai_warning)
+    _send_with_lock(chat, plain)
     _send_with_lock(chat, _tech_major(symbol, direction, levels, detail, dist))
 
 
@@ -386,7 +401,9 @@ def send_alt(symbol: str, direction: str, levels: dict,
              change: float, rank_info: str, funding: float,
              vol_ratio: float = 0.0,
              mode: int = 1,
-             pos_hint: str = ""):
+             pos_hint: str = "",
+             ai_confidence: int = 0, ai_advice: str = "",
+             ai_warning: str = ""):
     if _is_duplicate(symbol, direction):
         return
 
@@ -402,9 +419,11 @@ def send_alt(symbol: str, direction: str, levels: dict,
             time_tip = "⚠️ 当前是历史低发时段（周三/周日），适当降低仓位"
 
     chat = TG_ALT
-    _send_with_lock(chat, _plain_alt(symbol, direction, levels, signals, change,
-                                     rank_info, funding, vol_ratio=vol_ratio,
-                                     mode=mode, pos_hint=pos_hint,
-                                     time_tip=time_tip))
+    plain = _plain_alt(symbol, direction, levels, signals, change,
+                       rank_info, funding, vol_ratio=vol_ratio,
+                       mode=mode, pos_hint=pos_hint,
+                       time_tip=time_tip)
+    plain += _ai_footer(ai_confidence, ai_advice, ai_warning)
+    _send_with_lock(chat, plain)
     _send_with_lock(chat, _tech_alt(symbol, direction, levels, detail, signals,
                                     change, rank_info, funding, mode=mode))

@@ -75,6 +75,47 @@ def _write_all(rows: list[dict]):
 # 写入信号
 # ══════════════════════════════════════
 
+def get_stats_by_type(signal_mode: str, days: int = 30) -> dict:
+    """
+    供 AI judge_signal 使用：返回某个 signal_mode 在 N 天内的胜率/样本数
+    """
+    _ensure_csv()
+    cutoff = _bjt_now() - timedelta(days=days)
+    win = loss = pending = 0
+    if not CSV_PATH.exists():
+        return {"signal_mode": signal_mode, "window_days": days,
+                "wins": 0, "losses": 0, "pending": 0,
+                "sample_size": 0, "win_rate": 0.0}
+    with open(CSV_PATH, "r", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            if r.get("signal_mode") != signal_mode:
+                continue
+            try:
+                t = datetime.strptime(r["time"], "%Y-%m-%d %H:%M") \
+                    .replace(tzinfo=BJT)
+                if t < cutoff:
+                    continue
+            except Exception:
+                continue
+            s = r.get("status")
+            if s == "WIN":
+                win += 1
+            elif s == "LOSS":
+                loss += 1
+            else:
+                pending += 1
+    total = win + loss
+    return {
+        "signal_mode": signal_mode,
+        "window_days": days,
+        "wins": win,
+        "losses": loss,
+        "pending": pending,
+        "sample_size": total,
+        "win_rate": round(win / total * 100, 1) if total else 0.0,
+    }
+
+
 def save_signal(symbol: str, direction: str, levels: dict, reason: str = "",
                 signal_mode: str = "", trigger_count: int = 0):
     """

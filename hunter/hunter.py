@@ -16,6 +16,9 @@ from data      import get_df, get_funding, get_alt_symbols
 from structure import get_ema, get_atr, find_swings
 from filter    import is_high_confidence
 from notifier  import send_major, send_alt
+from ai_analyst import AIAnalyst
+
+_ai = AIAnalyst()
 from config    import (
     MAJOR_SYMBOLS, ALT_TOP_N,
     MAJOR_LEVERAGE, ALT_LEVERAGE,
@@ -135,7 +138,33 @@ def scan_major(symbol: str):
         _stats["discards"] += 1
         return
 
-    send_major(symbol, direction, levels, detail, dist)
+    # ── AI 信号质量判断（不可用时回落默认放行） ───────────
+    ai_kwargs = {}
+    try:
+        history = _tracker.get_stats_by_type("MAJOR_EMA")
+        sig_data = {
+            "symbol": symbol, "direction": direction,
+            "entry": levels.get("entry"), "sl": levels.get("sl"),
+            "tp1": levels.get("tp1"), "rr": levels.get("rr"),
+            "sl_pct": levels.get("sl_pct"),
+            "ema_dist_pct": round(dist * 100, 3),
+            "signal_mode": "MAJOR_EMA",
+        }
+        ai_res = _ai.judge_signal(sig_data, history)
+        ai_warn = ""
+        ai_adv  = ai_res.get("position_advice", "")
+        if (not ai_res.get("approved", True)) and int(ai_res.get("confidence", 0)) > 80:
+            ai_warn = ai_res.get("reason", "")
+            ai_adv  = "观望"
+        ai_kwargs = {
+            "ai_confidence": int(ai_res.get("confidence", 0)),
+            "ai_advice":     ai_adv,
+            "ai_warning":    ai_warn,
+        }
+    except Exception as e:
+        log.warning(f"[ai] 主流信号判断失败（不阻断）: {e}")
+
+    send_major(symbol, direction, levels, detail, dist, **ai_kwargs)
     _tracker.save_signal(
         symbol, direction, levels,
         reason="主流EMA20回踩",
@@ -342,13 +371,43 @@ def scan_alt(symbol: str, change: float, rank_info: str):
         _stats["discards"] += 1
         return
 
+    # ── AI 信号质量判断（不可用时回落默认放行） ───────────
+    sig_mode = "ALT_PUMP" if mode == 1 else "ALT_DUMP"
+    ai_kwargs = {}
+    try:
+        history = _tracker.get_stats_by_type(sig_mode)
+        sig_data = {
+            "symbol": symbol, "direction": direction,
+            "entry": levels.get("entry"), "sl": levels.get("sl"),
+            "tp1": levels.get("tp1"), "rr": levels.get("rr"),
+            "sl_pct": levels.get("sl_pct"),
+            "change_24h_pct": round(change, 2),
+            "vol_ratio": round(ratio, 2),
+            "funding_rate": fr,
+            "trigger_count": len(signals),
+            "signal_mode": sig_mode,
+        }
+        ai_res = _ai.judge_signal(sig_data, history)
+        ai_warn = ""
+        ai_adv  = ai_res.get("position_advice", "")
+        if (not ai_res.get("approved", True)) and int(ai_res.get("confidence", 0)) > 80:
+            ai_warn = ai_res.get("reason", "")
+            ai_adv  = "观望"
+        ai_kwargs = {
+            "ai_confidence": int(ai_res.get("confidence", 0)),
+            "ai_advice":     ai_adv,
+            "ai_warning":    ai_warn,
+        }
+    except Exception as e:
+        log.warning(f"[ai] 山寨信号判断失败（不阻断）: {e}")
+
     # ── 推送 ─────────────────────────────────────────────
     send_alt(symbol, direction, levels, detail, signals, change, rank_info, fr,
-             vol_ratio=ratio, mode=mode, pos_hint=pos_hint)
+             vol_ratio=ratio, mode=mode, pos_hint=pos_hint, **ai_kwargs)
     _tracker.save_signal(
         symbol, direction, levels,
         reason=f"山寨模式{'一爆发做多' if mode == 1 else '二暴涨做空'}",
-        signal_mode="ALT_PUMP" if mode == 1 else "ALT_DUMP",
+        signal_mode=sig_mode,
         trigger_count=len(signals),
     )
     _stats["signals"] += 1

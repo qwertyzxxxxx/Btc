@@ -1,0 +1,319 @@
+在learner.py里集成Gemini AI。
+不替换现有逻辑，AI作为分析层叠加在上面。
+
+================================================================
+新增 hunter/ai_analyst.py
+================================================================
+
+import os
+import json
+import requests
+
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+
+class AIAnalyst:
+
+    def __init__(self):
+        self.key = os.getenv("GEMINI_API_KEY", "")
+
+    def _call(self, prompt):
+        if not self.key:
+            return None
+        try:
+            r = requests.post(
+                f"{GEMINI_URL}?key={self.key}",
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {
+                        "temperature": 0.2,
+                        "maxOutputTokens": 1000,
+                    }
+                },
+                timeout=30
+            )
+            return r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            return None
+
+    # ══════════════════════════════════════
+    # 功能一：周报AI解读
+    # ══════════════════════════════════════
+
+    def analyze_weekly_stats(self, stats: dict) -> str:
+        """
+        输入：本周统计数据
+        输出：AI用大白话写的分析结论
+        """
+        prompt = f"""
+你是一个加密货币量化交易系统的分析师。
+根据以下本周信号数据，用简洁的中文写出3-5句分析结论。
+重点说：哪里做得好，哪里有问题，下周应该注意什么。
+不要废话，直接说结论。
+
+本周数据：
+{json.dumps(stats, ensure_ascii=False, indent=2)}
+
+直接输出分析文字，不要任何格式符号。
+"""
+        result = self._call(prompt)
+        return result or "AI分析暂时不可用"
+
+    # ══════════════════════════════════════
+    # 功能二：信号质量实时判断
+    # ══════════════════════════════════════
+
+    def judge_signal(self, signal: dict, history_stats: dict) -> dict:
+        """
+        信号推送前，AI综合判断质量
+        输入：当前信号数据 + 历史同类信号胜率
+        输出：{approved, confidence, reason, position_advice}
+        """
+        prompt = f"""
+你是加密货币合约交易信号审核员。
+根据以下信号数据和历史胜率，判断这个信号是否值得推送。
+
+当前信号：
+{json.dumps(signal, ensure_ascii=False, indent=2)}
+
+历史同类信号表现：
+{json.dumps(history_stats, ensure_ascii=False, indent=2)}
+
+严格按JSON格式回答，不要任何其他内容：
+{{
+  "approved": true或false,
+  "confidence": 0到100的整数,
+  "reason": "一句话说明原因（中文）",
+  "position_advice": "重仓30%" 或 "标准仓15%" 或 "轻仓5%" 或 "观望"
+}}
+
+判断标准：
+- 历史同类信号胜率>70% → 倾向approved=true
+- 当前是历史高发时段（周一二/北京17-18点）→ confidence+10
+- 盈亏比>2.5 → confidence+10
+- 止损<1% → confidence+10
+- 连续3次LOSS后 → confidence-20
+- 样本<10个 → confidence-15（数据不足）
+"""
+        raw = self._call(prompt)
+        if not raw:
+            return {
+                "approved": True,
+                "confidence": 60,
+                "reason": "AI不可用，按默认规则通过",
+                "position_advice": "轻仓5%"
+            }
+        try:
+            clean = raw.strip().replace("```json","").replace("```","")
+            return json.loads(clean)
+        except:
+            return {
+                "approved": True,
+                "confidence": 60,
+                "reason": "AI解析失败，按默认规则通过",
+                "position_advice": "轻仓5%"
+            }
+
+    # ══════════════════════════════════════
+    # 功能三：自动调参建议
+    # ══════════════════════════════════════
+
+    def suggest_param_changes(self, analysis: dict, current_params: dict) -> dict:
+        """
+        输入：分析结果 + 当前参数
+        输出：AI建议的参数调整方案
+        """
+        prompt = f"""
+你是量化交易系统的参数优化专家。
+根据以下系统表现数据，建议参数调整方案。
+每次调整幅度不超过20%，必须保守。
+
+当前系统表现：
+{json.dumps(analysis, ensure_ascii=False, indent=2)}
+
+当前参数：
+{json.dumps(current_params, ensure_ascii=False, indent=2)}
+
+严格按JSON格式回答：
+{{
+  "changes": [
+    {{
+      "param": "参数名",
+      "current": 当前值,
+      "suggested": 建议值,
+      "reason": "调整原因（一句话）",
+      "confidence": 0到100
+    }}
+  ],
+  "summary": "整体建议（两句话）",
+  "risk_warning": "需要注意的风险"
+}}
+
+规则：
+- 只有confidence>70的建议才值得执行
+- 样本<20个的维度不建议调整
+- 参数范围限制：
+  ALT_RR_MIN: 1.2到3.0
+  MAJOR_EMA_DIST: 0.005到0.03
+  ALT_PUMP_TP1: 0.08到0.25
+  ALT_PUMP_RSI_MIN: 55到75
+  ALT_DUMP_RSI_MAX: 30到55
+"""
+        raw = self._call(prompt)
+        if not raw:
+            return {"changes": [], "summary": "AI不可用", "risk_warning": ""}
+        try:
+            clean = raw.strip().replace("```json","").replace("```","")
+            return json.loads(clean)
+        except:
+            return {"changes": [], "summary": "AI解析失败", "risk_warning": ""}
+
+    # ══════════════════════════════════════
+    # 功能四：异常诊断
+    # ══════════════════════════════════════
+
+    def diagnose_anomaly(self, anomaly_type: str, data: dict) -> str:
+        """
+        连续亏损/零信号等异常时，AI给出诊断
+        """
+        prompt = f"""
+交易信号系统出现异常，请用2-3句话给出诊断和建议。
+语气要简洁直接，不要废话。
+
+异常类型：{anomaly_type}
+相关数据：{json.dumps(data, ensure_ascii=False)}
+
+直接输出诊断文字。
+"""
+        return self._call(prompt) or "AI诊断暂时不可用"
+
+
+================================================================
+修改 learner.py 集成AI
+================================================================
+
+from ai_analyst import AIAnalyst
+
+class Learner:
+
+    def __init__(self):
+        self.ai = AIAnalyst()
+
+    def run_weekly(self):
+        stats   = self._analyze_signals()
+        patterns= self._find_best_patterns()
+
+        # AI解读
+        ai_insight = self.ai.analyze_weekly_stats(stats)
+
+        # AI调参建议
+        current_params = self._get_current_params()
+        param_suggest  = self.ai.suggest_param_changes(stats, current_params)
+
+        # 执行高置信度调整
+        for change in param_suggest.get("changes", []):
+            if change["confidence"] >= 75:
+                self._apply_param_change(
+                    change["param"],
+                    change["suggested"],
+                    change["reason"]
+                )
+
+        self._send_weekly_report(stats, ai_insight, param_suggest)
+
+    def _get_current_params(self):
+        """从config.py读取当前参数值"""
+        from config import (
+            ALT_RR_MIN, MAJOR_EMA_DIST,
+            ALT_PUMP_TP1, ALT_PUMP_RSI_MIN,
+            ALT_DUMP_RSI_MAX
+        )
+        return {
+            "ALT_RR_MIN":        ALT_RR_MIN,
+            "MAJOR_EMA_DIST":    MAJOR_EMA_DIST,
+            "ALT_PUMP_TP1":      ALT_PUMP_TP1,
+            "ALT_PUMP_RSI_MIN":  ALT_PUMP_RSI_MIN,
+            "ALT_DUMP_RSI_MAX":  ALT_DUMP_RSI_MAX,
+        }
+
+
+================================================================
+修改 hunter.py 信号推送前加AI判断
+================================================================
+
+from ai_analyst import AIAnalyst
+ai = AIAnalyst()
+
+在scan_major和scan_alt推送前加：
+
+# 获取历史同类信号胜率
+history = tracker.get_stats_by_type(signal_mode)
+
+# AI判断
+ai_result = ai.judge_signal(signal_data, history)
+
+# AI不批准且置信度>80 → 降级推送（不丢弃，加警告）
+if not ai_result["approved"] and ai_result["confidence"] > 80:
+    signal_data["ai_warning"] = ai_result["reason"]
+    signal_data["position_advice"] = "观望"
+else:
+    signal_data["position_advice"] = ai_result["position_advice"]
+
+signal_data["ai_confidence"] = ai_result["confidence"]
+
+在推送消息里加一行：
+🤖 AI置信度：{ai_confidence}% | {position_advice}
+
+
+================================================================
+修改 learner.py 异常检测加AI诊断
+================================================================
+
+def _check_anomalies(self):
+    # 连续5次LOSS
+    if consecutive_loss >= 5:
+        diagnosis = self.ai.diagnose_anomaly(
+            "连续5次止损",
+            {"consecutive_loss": consecutive_loss,
+             "recent_signals": recent_signals}
+        )
+        send(TG_CHAT_ID,
+            f"⚠️ 连续{consecutive_loss}次止损\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"🤖 AI诊断：{diagnosis}\n"
+            f"━━━━━━━━━━━━━━━\n"
+            f"系统已自动提高信号门槛"
+        )
+
+
+================================================================
+周报格式加入AI分析
+================================================================
+
+📈 系统周报 {date_range}
+━━━━━━━━━━━━━━━━━━━
+本周：{total}个信号 | 胜率{win_rate}%
+WIN {win}个 / LOSS {loss}个
+━━━━━━━━━━━━━━━━━━━
+🤖 AI本周解读：
+{ai_insight}
+━━━━━━━━━━━━━━━━━━━
+📊 参数调整：
+{param_changes}
+━━━━━━━━━━━━━━━━━━━
+🔍 最佳特征组合：
+{best_pattern}
+━━━━━━━━━━━━━━━━━━━
+下周建议：
+{ai_summary}
+
+
+================================================================
+Replit Secrets 新增
+================================================================
+
+GEMINI_API_KEY=    在 aistudio.google.com 免费申请
+
+
+================================================================
+改完重启并发布
+================================================================
